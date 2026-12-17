@@ -25,7 +25,9 @@ body {
   overflow: hidden !important;
   overscroll-behavior: none !important;
   background-color: #191919;
-  font-family: 'Roboto', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 #root {
@@ -91,13 +93,13 @@ body {
   filter: blur(18px);
 }
 
-/* Google AI Studio Shimmer */
+/* Shimmer for active status indicator */
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
 }
 .thinking-shimmer {
-  background: linear-gradient(90deg, #9a9a9a 0%, #f1f1f1 50%, #9a9a9a 100%);
+  background: linear-gradient(90deg, #8e9299 0%, #f1f3f5 50%, #8e9299 100%);
   background-size: 200% 100%;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -213,6 +215,23 @@ body {
   animation: thinkingDotWave 1.15s ease-in-out infinite;
 }
 
+/* Claude-inspired Thinking Starburst Animation */
+@keyframes claudeStarburstSpin {
+  0% { transform: rotate(0deg) scale(0.92); }
+  50% { transform: rotate(180deg) scale(1.06); }
+  100% { transform: rotate(360deg) scale(0.92); }
+}
+@keyframes claudeRayPulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+.claude-starburst {
+  animation: claudeStarburstSpin 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.claude-starburst-rays {
+  animation: claudeRayPulse 1.8s ease-in-out infinite;
+}
+
 @keyframes fadeInScale {
   from {
     opacity: 0;
@@ -243,6 +262,8 @@ body {
   .ambient-float,
   .ambient-aura,
   .thinking-dot,
+  .claude-starburst,
+  .claude-starburst-rays,
   .voice-wave-bar,
   .rotating-conic-glow,
   .rotating-conic-sharp,
@@ -253,33 +274,48 @@ body {
   }
 }
 
-/* AI STYLISH MARKDOWN & TABLES */
-.ai-output h1 { font-size: 1.35rem; font-weight: 700; color: #fff; margin: 1.1rem 0 0.5rem; }
-.ai-output h2 { font-size: 1.2rem; font-weight: 700; color: #fff; margin: 0.95rem 0 0.4rem; }
-.ai-output h3 { font-size: 1.05rem; font-weight: 600; color: #fff; margin: 0.8rem 0 0.35rem; }
-.ai-output p { margin-bottom: 0.65rem; line-height: 1.68; color: #e3e3e3; }
-.ai-output strong { font-weight: 600; color: #fff; }
-.ai-output em { color: #d4d4d4; font-style: italic; }
-.ai-output ul { list-style-type: disc; padding-left: 1.3rem; margin-bottom: 0.8rem; }
-.ai-output ol { list-style-type: decimal; padding-left: 1.3rem; margin-bottom: 0.8rem; }
-.ai-output li { margin-bottom: 0.25rem; color: #e3e3e3; }
-.ai-output blockquote { border: 1px solid rgba(255,255,255,0.1); padding: 0.55rem 0.85rem; background: #252525; border-radius: 0.5rem; margin: 0.85rem 0; color: #d4d4d4; }
+/* Clean Editorial AI Typography & Code Styling */
+.ai-output {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: -0.008em;
+  color: #eceeef;
+}
+.ai-output h1 { font-size: 1.32rem; font-weight: 700; color: #ffffff; margin: 1.1rem 0 0.5rem; letter-spacing: -0.02em; }
+.ai-output h2 { font-size: 1.16rem; font-weight: 700; color: #ffffff; margin: 0.95rem 0 0.4rem; letter-spacing: -0.015em; }
+.ai-output h3 { font-size: 1.03rem; font-weight: 600; color: #ffffff; margin: 0.8rem 0 0.35rem; }
+.ai-output p { margin-bottom: 0.72rem; line-height: 1.66; color: #eceeef; font-size: 15.5px; }
+.ai-output p:last-child { margin-bottom: 0; }
+.ai-output strong { font-weight: 600; color: #ffffff; }
+.ai-output em { color: #d5d8de; font-style: italic; }
+.ai-output ul { list-style-type: disc; padding-left: 1.35rem; margin-bottom: 0.85rem; }
+.ai-output ol { list-style-type: decimal; padding-left: 1.35rem; margin-bottom: 0.85rem; }
+.ai-output li { margin-bottom: 0.4rem; color: #eceeef; line-height: 1.62; font-size: 15.5px; }
+.ai-output li::marker { color: #9ca3af; font-weight: 500; }
+.ai-output blockquote {
+  border-left: 3px solid rgba(139, 194, 255, 0.45);
+  padding: 0.55rem 0.9rem;
+  background: #212328;
+  border-radius: 0.65rem;
+  margin: 0.85rem 0;
+  color: #d4d8df;
+}
 .ai-output hr { border-color: rgba(255,255,255,0.1); margin: 1.25rem 0; }
+.ai-output a { color: #8bc2ff; text-decoration: underline; text-underline-offset: 3px; }
 
 .ai-output table {
   width: 100%;
   border-collapse: collapse;
   margin: 1rem 0;
-  font-size: 0.84rem;
-  border-radius: 0.75rem;
+  font-size: 0.86rem;
+  border-radius: 0.85rem;
   overflow: hidden;
-  background: #222222;
+  background: #1f2024;
   border: 1px solid rgba(255,255,255,0.1);
   display: block;
   overflow-x: auto;
 }
 .ai-output th {
-  background: #2c2c2c;
+  background: #282a30;
   padding: 0.65rem 0.85rem;
   text-align: left;
   font-weight: 600;
@@ -297,9 +333,35 @@ body {
 .ai-output tr:last-child td { border-bottom: none; }
 .ai-output tr:hover td { background: rgba(255,255,255,0.03); }
 
-.ai-output code { background: #2e2e2e; padding: 0.15rem 0.4rem; border-radius: 0.35rem; font-family: monospace; font-size: 0.86em; color: #ececec; }
-.ai-output pre { background: #202020; padding: 0.85rem 1rem; border-radius: 0.75rem; border: 1px solid rgba(255,255,255,0.08); overflow-x: auto; margin: 0.85rem 0; }
-.ai-output pre code { background: transparent; padding: 0; color: #ececec; }
+/* Inline slate-blue code chips matching reference screenshots */
+.ai-output code {
+  background: #252932;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 0.12rem 0.42rem;
+  border-radius: 0.45rem;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  color: #8cc2ff;
+  font-weight: 500;
+  word-break: break-word;
+}
+.ai-output pre {
+  background: #16181c;
+  padding: 0.9rem 1rem;
+  border-radius: 0.9rem;
+  border: 1px solid rgba(255,255,255,0.1);
+  overflow-x: auto;
+  margin: 0.85rem 0;
+}
+.ai-output pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #e6eaf0;
+  font-size: 0.85rem;
+  line-height: 1.58;
+  font-weight: 400;
+}
 
 /* NO WHITE FRAME / REMOVE NATIVE SCROLLBAR ARTIFACTS */
 ::-webkit-scrollbar {

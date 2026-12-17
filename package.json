@@ -19,6 +19,8 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^13.2.0",
+    "jspdf": "^4.2.1",
+    "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
     "marked": "^18.1.1",
     "motion": "^12.23.24",

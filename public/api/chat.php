@@ -32,7 +32,7 @@ $baseUrl = "https://router.huggingface.co/v1/chat/completions";
 $models = [
     "meta-llama/Llama-3.3-70B-Instruct",
     "Qwen/Qwen2.5-72B-Instruct",
-    "deepseek-ai/DeepSeek-R1",
+    "meta-llama/Llama-3.1-8B-Instruct",
     "mistralai/Mistral-7B-Instruct-v0.3"
 ];
 

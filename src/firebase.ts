@@ -39,9 +39,13 @@ googleProvider.setCustomParameters({
   prompt: 'select_account',
 });
 
-// Analytics (safe check for SSR / environments without window)
+// Analytics (safe check for SSR / environments without window or missing measurementId)
 export const initAnalytics = async () => {
   if (typeof window !== 'undefined') {
+    const measurementId = String((firebaseConfig as any)?.measurementId || '').trim();
+    if (!measurementId) {
+      return null;
+    }
     const supported = await isSupported().catch(() => false);
     if (supported) {
       try {

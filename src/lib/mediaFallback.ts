@@ -192,9 +192,10 @@ export async function applyCanvasPhotoFilterPlan(
 
 export async function pollAiHordeImageInBrowser(
   jobId: string,
-  maxWaitMs: number = 48000
+  maxWaitMs: number = 32000
 ): Promise<string | null> {
   const deadline = Date.now() + maxWaitMs;
+  let stalledChecks = 0;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 1250));
     try {
@@ -226,6 +227,12 @@ export async function pollAiHordeImageInBrowser(
           return imgRef;
         }
         return imgRef.startsWith('data:') ? imgRef : `data:image/webp;base64,${imgRef}`;
+      }
+      if (Number(checkJson?.wait_time ?? 0) > 240 && Number(checkJson?.queue_position ?? 0) > 250 && Number(checkJson?.processing ?? 0) === 0) {
+        stalledChecks++;
+        if (stalledChecks >= 4) return null;
+      } else {
+        stalledChecks = 0;
       }
     } catch {
       // Continue polling on transient network error
@@ -422,6 +429,75 @@ async function submitAiHordePhotoInBrowser(
   }
 }
 
+let pollinationsBrowserPhotoCooldownUntil = 0;
+
+function getZImageResolutionLabelClient(aspectRatio: PhotoAspectRatio): string {
+  switch (aspectRatio) {
+    case '16:9':
+      return '1280x720 ( 16:9 )';
+    case '9:16':
+      return '720x1280 ( 9:16 )';
+    case '4:3':
+      return '1152x864 ( 4:3 )';
+    case '3:4':
+      return '864x1152 ( 3:4 )';
+    default:
+      return '1024x1024 ( 1:1 )';
+  }
+}
+
+async function fetchPollinationsPhotoInBrowser(
+  prompt: string,
+  width: number,
+  height: number,
+  seed: number
+): Promise<string | null> {
+  if (Date.now() < pollinationsBrowserPhotoCooldownUntil) return null;
+  const safeW = Math.min(1280, Math.max(512, Math.round(width / 16) * 16));
+  const safeH = Math.min(1280, Math.max(512, Math.round(height / 16) * 16));
+  const shortPrompt = prompt.slice(0, 480);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const model = attempt === 0 ? 'flux' : 'turbo';
+    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+      shortPrompt
+    )}?width=${safeW}&height=${safeH}&model=${model}&nologo=true&seed=${seed + attempt}`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(16000) });
+      if (res.status === 402 || res.status === 429) {
+        const retryHdr = Number(res.headers.get('retry-after'));
+        let waitSec = Number.isFinite(retryHdr) && retryHdr > 0 ? retryHdr : 45;
+        try {
+          const txt = await res.text();
+          const m = txt.match(/retry\s+after\s+(\d+)s/i);
+          if (m?.[1]) waitSec = Math.max(10, Number(m[1]));
+        } catch {}
+        pollinationsBrowserPhotoCooldownUntil =
+          Date.now() + Math.max(10_000, Math.min(60_000, waitSec * 1000));
+        return null;
+      }
+      if (res.status >= 500) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1400));
+          continue;
+        }
+        return null;
+      }
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (blob.type.startsWith('image/') && blob.size >= 4000) {
+        return await blobToDataUrl(blob);
+      }
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
 export async function generatePhotoDirectlyInBrowser(
   rawPrompt: string,
   aspectRatio: PhotoAspectRatio,
@@ -439,10 +515,17 @@ export async function generatePhotoDirectlyInBrowser(
   const [fluxW, fluxH] = getFluxDimensions(aspectRatio, quality);
   const seed = Math.floor(Math.random() * 2147483647);
   const fluxSteps = quality === 'ultra' ? 6 : 4;
+  const zImageRes = getZImageResolutionLabelClient(aspectRatio);
+  const pollW = quality === 'standard' ? Math.round(fluxW * 0.75) : fluxW;
+  const pollH = quality === 'standard' ? Math.round(fluxH * 0.75) : fluxH;
 
-  // Race FLUX.1-schnell + Z-Image-Turbo + AI Horde simultaneously from user's own IP
+  // Race Pollinations FLUX + FLUX.1-schnell + Z-Image-Turbo + SDXL-Flash + AI Horde from user's own IP
   try {
     return await Promise.any([
+      fetchPollinationsPhotoInBrowser(fullPrompt, pollW, pollH, seed).then((u) => {
+        if (!u) throw new Error('pollinations_empty');
+        return u;
+      }),
       callGradioPhotoInBrowser(
         'https://black-forest-labs-flux-1-schnell.hf.space',
         [fullPrompt, seed, true, fluxW, fluxH, fluxSteps],
@@ -454,11 +537,29 @@ export async function generatePhotoDirectlyInBrowser(
       }),
       callGradioPhotoInBrowser(
         'https://tongyi-mai-z-image-turbo.hf.space',
-        [fullPrompt, fluxW, fluxH, 9, seed, true],
+        [fullPrompt, zImageRes, seed, 8, 3, true, []],
         '/generate',
         12000
       ).then((u) => {
         if (!u) throw new Error('zimage_empty');
+        return u;
+      }),
+      callGradioPhotoInBrowser(
+        'https://mrfakename-z-image-turbo.hf.space',
+        [fullPrompt, fluxH, fluxW, 9, seed, true],
+        '/generate_image',
+        12000
+      ).then((u) => {
+        if (!u) throw new Error('zimage2_empty');
+        return u;
+      }),
+      callGradioPhotoInBrowser(
+        'https://kingnish-sdxl-flash.hf.space',
+        [fullPrompt, 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry', true, seed, fluxW, fluxH, 3, 8, true],
+        '/run',
+        12000
+      ).then((u) => {
+        if (!u) throw new Error('sdxl_flash_empty');
         return u;
       }),
       submitAiHordePhotoInBrowser(`${scenePrompt}, ${framingHint}`, aspectRatio).then((u) => {

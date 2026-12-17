@@ -66,6 +66,21 @@ export interface GeneratedVideo {
   provider?: string;
 }
 
+export interface GeneratedFileEntry {
+  path: string;
+  content: string;
+}
+
+export interface GeneratedFileArtifact {
+  id: string;
+  title: string;
+  filename: string;
+  format: string;
+  mimeType: string;
+  content?: string;
+  files?: GeneratedFileEntry[];
+}
+
 export interface Message {
   role: 'user' | 'assistant';
   content: string;
@@ -73,6 +88,11 @@ export interface Message {
   attachments?: MessageAttachment[];
   generatedPhoto?: GeneratedPhoto;
   generatedVideo?: GeneratedVideo;
+  generatedFiles?: GeneratedFileArtifact[];
+  thought?: string;
+  steps?: string[];
+  stepSummary?: string;
+  feedback?: 'up' | 'down' | null;
 }
 
 export interface UserAccount {
@@ -95,5 +115,5 @@ export interface ChatSession {
   messages: Message[];
   createdAt: number;
   updatedAt: number;
-  chatMode: ChatMode;
+  chatMode?: ChatMode;
 }

@@ -5,11 +5,13 @@
 
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
-import { marked } from 'marked';
 import { HistorySidebar } from './components/HistorySidebar';
 import { AuthModal } from './components/AuthModal';
 import { ProfileModal } from './components/ProfileModal';
 import { VoiceAudioPlayer } from './components/VoiceAudioPlayer';
+import { AssistantMessageContent } from './components/AssistantMessageContent';
+import { ClaudeThinkingBlock } from './components/ClaudeThinkingBlock';
+import { extractFileArtifactsFromText } from './lib/fileGenerator';
 import {
   applyCanvasPhotoFilterPlan,
   conformVideoToSettingsInBrowser,
@@ -256,10 +258,8 @@ export default function App() {
   const [videoProgress, setVideoProgress] = useState<number>(0);
   const [videoBlobUrls, setVideoBlobUrls] = useState<Record<string, string>>({});
   const [showUploadMenu, setShowUploadMenu] = useState(false);
-
-  // Chat Mode: 'chat', 'photo', 'video'
-  const [chatMode, setChatMode] = useState<ChatMode>('chat');
-  const [showModeMenu, setShowModeMenu] = useState(false);
+  const [animatedMessageIdx, setAnimatedMessageIdx] = useState<number | null>(null);
+  const [showScrollDownBtn, setShowScrollDownBtn] = useState(false);
 
   // User-configurable Photo & Video Generation Settings
   const [genSettings, setGenSettings] = useState<GenerationSettings>(loadSavedGenerationSettings);
@@ -310,6 +310,7 @@ export default function App() {
   const recordingSecondsRef = useRef<number>(0);
   const videoProgressFloorRef = useRef<number>(0);
   const videoTickCountRef = useRef<number>(0);
+  const thinkingStartedAtRef = useRef<number>(0);
   const videoBlobUrlsRef = useRef<Record<string, string>>({});
   const sessionsRef = useRef<ChatSession[]>([]);
   const activeSessionIdRef = useRef<string | null>(null);
@@ -425,12 +426,11 @@ export default function App() {
     if (matchingActive) {
       setActiveSessionId(matchingActive.id);
       setMessages(matchingActive.messages || []);
-      if (matchingActive.chatMode) {
-        setChatMode(matchingActive.chatMode);
-      }
+      setAnimatedMessageIdx(null);
     } else {
       setActiveSessionId(null);
       setMessages([]);
+      setAnimatedMessageIdx(null);
     }
 
     const effectiveUid = currentUser?.uid || auth.currentUser?.uid;
@@ -531,6 +531,7 @@ export default function App() {
   useEffect(() => {
     if (chatCanvasRef.current) {
       chatCanvasRef.current.scrollTop = chatCanvasRef.current.scrollHeight;
+      setShowScrollDownBtn(false);
     }
   }, [messages, isThinking, pendingMode]);
 
@@ -704,9 +705,6 @@ export default function App() {
       if (!target.closest('#upload-menu') && !target.closest('#add-file-btn')) {
         setShowUploadMenu(false);
       }
-      if (!target.closest('#mode-menu') && !target.closest('#mode-selector-btn')) {
-        setShowModeMenu(false);
-      }
 
       if (!target.closest('#history-sidebar') && !target.closest('#toggle-sidebar-btn')) {
         setIsSidebarOpen(false);
@@ -724,14 +722,70 @@ export default function App() {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  // Sanitize rendered markdown HTML cleanly against raw script/event injection
-  const renderSafeMarkdown = (markdownText: string): string => {
-    const rawHtml = marked.parse(markdownText || '') as string;
-    return rawHtml
-      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-      .replace(/<\/?(?:iframe|object|embed|form)[^>]*>/gi, '')
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1="#"');
+  // Automatic intent classifier: routes photo, video, and chat/file creation prompts without manual mode switching
+  const detectPromptIntent = (
+    rawPrompt: string,
+    hasAttachedImages: boolean,
+    hasAttachedVideos: boolean,
+    hasPreviousPhotoInChat: boolean
+  ): ChatMode => {
+    const p = (rawPrompt || '').trim();
+    if (!p) return 'chat';
+
+    const asksForCodeOrFile =
+      /\b(?:code|script|program|python|javascript|typescript|html|css|json|csv|sql|pdf|zip|docx?|yaml|xml|markdown|server|bot|app|website|function|class|component)\b/i.test(
+        p
+      ) && /\b(?:write|build|make|create|generate|give|code|export|download|file|files)\b/i.test(p);
+
+    const isVideoAnalysisOnly =
+      /\b(?:explain|analyze|analyse|describe|summarize|transcribe|what\s+is\s+in|what's\s+in|review|inspect|check)\b[\s\S]{0,30}\b(?:video|clip|recording)\b/i.test(
+        p
+      );
+
+    const explicitVideoGen =
+      /\b(?:generate|create|make|render|animate|produce|shoot|craft|turn|convert)\b[\s\S]{0,40}\b(?:a\s+|an\s+|the\s+|some\s+|short\s+|cinematic\s+|realistic\s+|\d+s\s+|\d+\s*second\s+)?(?:video|clip|animation|animated\s+video|movie|reel|timelapse|footage)\b/i.test(
+        p
+      ) ||
+      /^\s*(?:video|clip|animation)\s+(?:of|about|showing|with|featuring)\b/i.test(p) ||
+      /\banimate\s+(?:this|the|my|that|a)\b/i.test(p);
+
+    if (explicitVideoGen && !isVideoAnalysisOnly && !hasAttachedVideos && !asksForCodeOrFile) {
+      return 'video';
+    }
+
+    const isPhotoAnalysisOnly =
+      /\b(?:explain|analyze|analyse|describe|read|ocr|extract|translate|solve|what\s+is\s+(?:in|this|on)|what's\s+(?:in|this|on)|identify|inspect|check|count|summarize)\b/i.test(
+        p
+      );
+
+    const explicitPhotoGen =
+      /\b(?:generate|create|make|draw|paint|sketch|render|design|illustrate|imagine|produce|craft)\b[\s\S]{0,40}\b(?:a\s+|an\s+|the\s+|some\s+|realistic\s+|hd\s+|ultra\s+|4k\s+|profile\s+)?(?:photo|photograph|image|picture|pic|wallpaper|portrait|avatar|logo|poster|illustration|artwork|drawing|painting|selfie|thumbnail|icon|shot)\b/i.test(
+        p
+      ) ||
+      /^\s*(?:photo|photograph|image|picture|wallpaper|portrait|logo|illustration)\s+(?:of|showing|with|in|at)\b/i.test(
+        p
+      );
+
+    const explicitPhotoEdit =
+      (hasAttachedImages || hasPreviousPhotoInChat) &&
+      !isPhotoAnalysisOnly &&
+      !asksForCodeOrFile &&
+      (/\b(?:edit|change|modify|replace|remove|delete|erase|add|put|turn|recolor|darken|brighten|crop|rotate|flip|blur|enhance|upscale|retouch|restore)\b[\s\S]{0,35}\b(?:photo|image|picture|pic|it|this|that|background|sky|hair|shirt|dress|clothes|color|face|lighting|contrast)\b/i.test(
+        p
+      ) ||
+        /\b(?:black\s*(?:&|and)?\s*white|grayscale|greyscale|sepia|vintage|remove\s+background|blur\s+(?:the\s+)?background)\b/i.test(
+          p
+        ) ||
+        (hasAttachedImages &&
+          /\b(?:make|turn)\b[\s\S]{0,25}\b(?:look|into|style|cartoon|anime|cinematic|bw|dark|bright)\b/i.test(
+            p
+          )));
+
+    if ((explicitPhotoGen || explicitPhotoEdit) && !isPhotoAnalysisOnly && !asksForCodeOrFile) {
+      return 'photo';
+    }
+
+    return 'chat';
   };
 
   // Convert File to Base64
@@ -1366,7 +1420,7 @@ export default function App() {
         messages: updatedMsgs,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        chatMode,
+        chatMode: 'chat',
       };
       nextList = [sessionToSave, ...existingList];
     }
@@ -1389,6 +1443,7 @@ export default function App() {
     discardRecordedVoice();
     setActiveSessionId(null);
     setMessages([]);
+    setAnimatedMessageIdx(null);
     setInputText('');
     setAttachedFiles([]);
     setActivePhotoIdx(null);
@@ -1411,12 +1466,7 @@ export default function App() {
     discardRecordedVoice();
     setActiveSessionId(session.id);
     setMessages(session.messages || []);
-    if (session.chatMode) {
-      const limitActive =
-        currentUser?.email &&
-        loadOrCreateUserAllowance(currentUser.email).usedTokens >= DAILY_TOKEN_LIMIT;
-      setChatMode(limitActive ? 'chat' : session.chatMode);
-    }
+    setAnimatedMessageIdx(null);
     setInputText('');
     setAttachedFiles([]);
     setActivePhotoIdx(null);
@@ -1493,18 +1543,20 @@ export default function App() {
     }
   };
 
-  // Submit Prompt / Voice to AI
-  const handleSend = async () => {
+  // Submit Prompt / Voice to AI with automatic Photo / Video / File / Chat intent routing
+  const handleSend = async (overrideText?: string, baseMessagesOverride?: Message[]) => {
     if (!currentUser) {
       setShowLoginModal(true);
       return;
     }
     if (isRecording) return;
-    const text = inputText.trim();
-    if (!text && attachedFiles.length === 0 && !recordedVoice) return;
+    const isManualRegenerate = typeof overrideText === 'string';
+    const text = (isManualRegenerate ? overrideText : inputText).trim();
+    const baseMessages = baseMessagesOverride || messages;
+    const currentAttachments = isManualRegenerate ? [] : [...attachedFiles];
+    const currentVoice = isManualRegenerate ? null : recordedVoice;
 
-    const currentAttachments = [...attachedFiles];
-    const currentVoice = recordedVoice;
+    if (!text && currentAttachments.length === 0 && !currentVoice) return;
 
     const messageAttachments: MessageAttachment[] = currentAttachments.map((a) => ({
       name: a.name,
@@ -1527,18 +1579,18 @@ export default function App() {
     const attachedImagesForPhotoEdit = currentAttachments.filter(
       (a) => a.type === 'image' && Boolean(a.base64Data)
     );
+    const hasAttachedVideos = currentAttachments.some((a) => a.type === 'video');
 
-    // If user didn't attach a new photo right now in Photo mode, check if they're explicitly asking to edit the latest photo in this chat
+    // Check latest photo in conversation if user asks to edit a previous image
     let referencedPreviousPhoto: { data: string; mimeType: string; aspectRatio?: PhotoAspectRatio } | null = null;
     if (
-      chatMode === 'photo' &&
       attachedImagesForPhotoEdit.length === 0 &&
       /\b(?:this|the|that|previous|last|above)\s+(?:photo|image|picture|one)\b|\b(?:edit|change|modify|replace|remove|delete|erase|add|put|turn|make|crop|rotate|flip|filter|enhance|fix|recolor|darken|brighten)\s+(?:it|the|his|her|their|my|this|that)\b|\b(?:black\s*(?:&|and)?\s*white|grayscale|greyscale|sepia|vintage|blur\s+(?:the\s+)?background)\b/i.test(
         text
       )
     ) {
-      for (let mIdx = messages.length - 1; mIdx >= 0; mIdx--) {
-        const prevMsg = messages[mIdx];
+      for (let mIdx = baseMessages.length - 1; mIdx >= 0; mIdx--) {
+        const prevMsg = baseMessages[mIdx];
         if (prevMsg.generatedPhoto?.url?.startsWith('data:image/')) {
           const parts = prevMsg.generatedPhoto.url.split(',');
           const mimeMatch = parts[0].match(/:(.*?);/);
@@ -1568,56 +1620,34 @@ export default function App() {
       }
     }
 
-    const isPhotoEditRequest =
-      chatMode === 'photo' &&
-      (attachedImagesForPhotoEdit.length > 0 || referencedPreviousPhoto !== null);
-
     let userPrompt = text;
     if (!userPrompt && !currentVoice && currentAttachments.length > 0) {
-      if (chatMode === 'photo') {
-        userPrompt = 'Enhance this photo realistically with natural lighting and crisp detail';
-      } else {
-        userPrompt = currentAttachments.some((a) => a.type === 'video')
-          ? 'Please analyze this video and explain its key content.'
-          : 'Please examine and describe these photos in detail.';
-      }
+      userPrompt = currentAttachments.some((a) => a.type === 'video')
+        ? 'Please analyze this video and explain its key content.'
+        : 'Please examine and describe these photos in detail.';
     }
 
     const displayContent = currentVoice ? text : userPrompt;
 
-    const newHistory: Message[] = [
-      ...messages,
-      {
-        role: 'user',
-        content: displayContent,
-        attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
-      },
-    ];
+    const newHistory: Message[] = isManualRegenerate
+      ? [...baseMessages]
+      : [
+          ...baseMessages,
+          {
+            role: 'user',
+            content: displayContent,
+            attachments: messageAttachments.length > 0 ? messageAttachments : undefined,
+          },
+        ];
 
     setMessages(newHistory);
-    setInputText('');
-    setAttachedFiles([]);
-    setRecordedVoice(null);
-    setUploadError(null);
-    setPendingMode(chatMode);
-    if (chatMode === 'photo') {
-      const initialAspect =
-        attachedImagesForPhotoEdit[0]?.aspectRatio ||
-        referencedPreviousPhoto?.aspectRatio ||
-        genSettings.photoAspectRatio;
-      setPendingPhotoAspect(initialAspect);
-      setThinkingLabel(isPhotoEditRequest ? 'Editing your image' : 'Creating your image');
-    } else if (chatMode === 'video') {
-      const targetDur: VideoDuration = genSettings.videoDuration === 5 ? 5 : 10;
-      setPendingVideoAspect(genSettings.videoAspectRatio);
-      setThinkingLabel(`Generating ${targetDur}s ${genSettings.videoQuality} video...`);
-      videoProgressFloorRef.current = 1;
-      videoTickCountRef.current = 0;
-      setVideoProgress(1);
-    } else {
-      setThinkingLabel('Thinking...');
+    setAnimatedMessageIdx(null);
+    if (!isManualRegenerate) {
+      setInputText('');
+      setAttachedFiles([]);
+      setRecordedVoice(null);
+      setUploadError(null);
     }
-    setIsThinking(true);
 
     // Track or create session ID
     const wasNewSession = !activeSessionId;
@@ -1625,41 +1655,21 @@ export default function App() {
     if (!currentSessionId) {
       currentSessionId = 'chat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
       setActiveSessionId(currentSessionId);
-      const title =
-        (text || (currentVoice ? 'Voice message' : userPrompt)).trim().slice(0, 36) ||
-        (chatMode === 'photo' ? 'Generated Photo' : chatMode === 'video' ? 'Video Project' : 'New chat');
+      const title = (text || (currentVoice ? 'Voice message' : userPrompt)).trim().slice(0, 36) || 'New chat';
       syncSession(currentSessionId, newHistory, title);
     } else {
       syncSession(currentSessionId, newHistory);
     }
 
-    // Enforce 100k token limit on Photo & Video generation while keeping AI Chat unlimited
-    if ((chatMode === 'photo' || chatMode === 'video') && currentUser?.email) {
-      const freshAllowance = loadOrCreateUserAllowance(currentUser.email);
-      setTokenAllowance(freshAllowance);
-      if (freshAllowance.usedTokens >= DAILY_TOKEN_LIMIT) {
-        const waitText = formatResetCountdown(freshAllowance.resetAt, Date.now());
-        const limitHistory: Message[] = [
-          ...newHistory,
-          {
-            role: 'assistant',
-            content: `You've reached your **100k/100k** daily token limit (resets in ${waitText}). Photo and video generation are paused until reset, while **Chat** with AI remains available.`,
-          },
-        ];
-        setMessages(limitHistory);
-        syncSession(currentSessionId, limitHistory);
-        setChatMode('chat');
-        setIsThinking(false);
-        setPendingMode(null);
-        setVideoProgress(0);
-        setThinkingLabel('Thinking...');
-        return;
-      }
-    }
+    // Show immediate active feedback right away
+    thinkingStartedAtRef.current = Date.now();
+    setIsThinking(true);
 
-    // Helper for Photo / Video modes when prompt was spoken via voice recording
-    const resolveSpokenPromptIfNeeded = async (): Promise<string> => {
-      if (userPrompt || !currentVoice) return userPrompt;
+    // If user sent spoken audio without typed text, transcribe first so spoken requests auto-route to photo/video/file/chat
+    let resolvedVoiceText = '';
+    if (!userPrompt && currentVoice) {
+      setThinkingLabel('Listening...');
+      setPendingMode('chat');
       try {
         const res = await fetch('/api/transcribe', {
           method: 'POST',
@@ -1677,18 +1687,85 @@ export default function App() {
               ? data.text.trim()
               : currentVoice.speechTranscript?.trim() || '';
           if (spoken) {
+            resolvedVoiceText = spoken;
             if (wasNewSession && currentSessionId) {
               handleRenameSession(currentSessionId, spoken.slice(0, 36));
             }
-            return spoken;
           }
         }
-      } catch (_tErr) {}
-      return currentVoice.speechTranscript?.trim() || '';
+      } catch {}
+      if (!resolvedVoiceText) {
+        resolvedVoiceText = currentVoice.speechTranscript?.trim() || '';
+      }
+      if (resolvedVoiceText) {
+        userPrompt = resolvedVoiceText;
+      }
+    }
+
+    const detectedMode: ChatMode = detectPromptIntent(
+      userPrompt,
+      attachedImagesForPhotoEdit.length > 0,
+      hasAttachedVideos,
+      referencedPreviousPhoto !== null
+    );
+
+    const isPhotoEditRequest =
+      detectedMode === 'photo' &&
+      (attachedImagesForPhotoEdit.length > 0 || referencedPreviousPhoto !== null);
+
+    setPendingMode(detectedMode);
+    if (detectedMode === 'photo') {
+      const initialAspect =
+        attachedImagesForPhotoEdit[0]?.aspectRatio ||
+        referencedPreviousPhoto?.aspectRatio ||
+        genSettings.photoAspectRatio;
+      setPendingPhotoAspect(initialAspect);
+      setThinkingLabel(isPhotoEditRequest ? 'Editing your image' : 'Creating your image');
+    } else if (detectedMode === 'video') {
+      const targetDur: VideoDuration = genSettings.videoDuration === 5 ? 5 : 10;
+      setPendingVideoAspect(genSettings.videoAspectRatio);
+      setThinkingLabel(`Generating ${targetDur}s ${genSettings.videoQuality} video...`);
+      videoProgressFloorRef.current = 1;
+      videoTickCountRef.current = 0;
+      setVideoProgress(1);
+    } else {
+      const looksLikeFileTask =
+        /\b(make|create|write|build|generate|export|save|download)\b[\s\S]{0,60}\b(file|files|zip|pdf|csv|json|txt|html|css|js|ts|py|python|sql|xml|yaml|yml|svg|markdown|md|docx?|script|archive|project|bot)\b/i.test(
+          userPrompt
+        );
+      setThinkingLabel(looksLikeFileTask ? 'Writing files...' : 'Thinking...');
+    }
+
+    // Enforce 100k token limit on Photo & Video generation while keeping AI Chat & File creation unlimited
+    if ((detectedMode === 'photo' || detectedMode === 'video') && currentUser?.email) {
+      const freshAllowance = loadOrCreateUserAllowance(currentUser.email);
+      setTokenAllowance(freshAllowance);
+      if (freshAllowance.usedTokens >= DAILY_TOKEN_LIMIT) {
+        const waitText = formatResetCountdown(freshAllowance.resetAt, Date.now());
+        const limitHistory: Message[] = [
+          ...newHistory,
+          {
+            role: 'assistant',
+            content: `You've reached your **100k/100k** daily token limit (resets in ${waitText}). Photo and video generation are paused until reset, while **Chat & File creation** remain available.`,
+          },
+        ];
+        setMessages(limitHistory);
+        syncSession(currentSessionId, limitHistory);
+        setIsThinking(false);
+        setPendingMode(null);
+        setVideoProgress(0);
+        setThinkingLabel('Thinking...');
+        return;
+      }
+    }
+
+    // Helper for Photo / Video modes when prompt was spoken via voice recording
+    const resolveSpokenPromptIfNeeded = async (): Promise<string> => {
+      return resolvedVoiceText || userPrompt || currentVoice?.speechTranscript?.trim() || '';
     };
 
-    // Photo Mode: Generate new photo or edit uploaded photo -> seamless decoded reveal
-    if (chatMode === 'photo') {
+    // Photo Generation / Editing (auto-routed from prompt)
+    if (detectedMode === 'photo') {
       setThinkingLabel(isPhotoEditRequest ? 'Editing your image' : 'Creating your image');
       try {
         const resolvedPrompt = await resolveSpokenPromptIfNeeded();
@@ -1742,7 +1819,7 @@ export default function App() {
               ...(sourceImagePayload ? { sourceImage: sourceImagePayload } : {}),
               ...(additionalImagesPayload ? { additionalImages: additionalImagesPayload } : {}),
             }),
-            signal: AbortSignal.timeout(isPhotoEditRequest ? 65000 : 35000),
+            signal: AbortSignal.timeout(isPhotoEditRequest ? 65000 : 30000),
           });
 
           if (response.ok) {
@@ -1890,8 +1967,8 @@ export default function App() {
       return;
     }
 
-    // Video Mode: Smooth, lag-free realistic 5s or 10s Wan 2.2 Text-to-Video with continuous live % progress
-    if (chatMode === 'video') {
+    // Video Generation (auto-routed from prompt): Smooth, lag-free realistic 5s or 10s Wan 2.2 Text-to-Video
+    if (detectedMode === 'video') {
       const selectedDuration: VideoDuration = genSettings.videoDuration === 5 ? 5 : 10;
       const selectedAspect = genSettings.videoAspectRatio;
       const selectedQuality = genSettings.videoQuality;
@@ -2204,35 +2281,19 @@ export default function App() {
               : selectedAspect === '1:1'
               ? '1:1 (640x640)'
               : '16:9 (832x480)';
+          const [wan5bH, wan5bW] =
+            selectedAspect === '9:16'
+              ? [896, 512]
+              : selectedAspect === '1:1'
+              ? [768, 768]
+              : [512, 896];
+
           const wave1Tiers: Array<{
             baseUrl: string;
             endpoint: string;
             payload: unknown[];
             startPct: number;
           }> = [
-            {
-              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-              endpoint: '/generate',
-              payload: [wanPrompt, -1, selectedDuration === 10 ? 64 : 40, 25],
-              startPct: 16,
-            },
-            {
-              baseUrl: 'https://upsampler-ltx-2-5.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                wanPrompt,
-                null,
-                selectedAspect === '9:16' ? 832 : 512,
-                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
-                5,
-                42,
-                'conv',
-                false,
-                true,
-                true,
-              ],
-              startPct: 20,
-            },
             {
               baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
               endpoint: '/generate_video',
@@ -2247,6 +2308,29 @@ export default function App() {
                 Math.floor(Math.random() * 2147483647),
                 true,
               ],
+              startPct: 16,
+            },
+            {
+              baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                null,
+                wanPrompt,
+                wan5bH,
+                wan5bW,
+                wanNeg,
+                selectedDuration === 10 ? 8 : 5,
+                0.0,
+                4,
+                Math.floor(Math.random() * 2147483647),
+                true,
+              ],
+              startPct: 20,
+            },
+            {
+              baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
+              endpoint: '/generate',
+              payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 81, 18, 5, -1, 1, null],
               startPct: 22,
             },
           ];
@@ -2277,6 +2361,29 @@ export default function App() {
               startPct: 26,
             },
             {
+              baseUrl: 'https://upsampler-ltx-2-5.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                wanPrompt,
+                null,
+                selectedAspect === '9:16' ? 832 : 512,
+                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
+                5,
+                42,
+                'conv',
+                false,
+                true,
+                true,
+              ],
+              startPct: 28,
+            },
+            {
+              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+              endpoint: '/generate',
+              payload: [wanPrompt, -1, selectedDuration === 10 ? 64 : 40, 25],
+              startPct: 30,
+            },
+            {
               baseUrl: 'https://lightricks-ltx-2-5.hf.space',
               endpoint: '/run',
               payload: [
@@ -2291,7 +2398,7 @@ export default function App() {
                 true,
                 false,
               ],
-              startPct: 28,
+              startPct: 32,
             },
             {
               baseUrl: 'https://lightricks-ltx-2-3.hf.space',
@@ -2306,7 +2413,7 @@ export default function App() {
                 ltxH,
                 ltxW,
               ],
-              startPct: 30,
+              startPct: 34,
             },
             {
               baseUrl: 'https://lightricks-ltx-video-distilled.hf.space',
@@ -2326,12 +2433,6 @@ export default function App() {
                 1.0,
                 false,
               ],
-              startPct: 34,
-            },
-            {
-              baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
-              endpoint: '/generate',
-              payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 81, 18, 5, -1, 1, null],
               startPct: 36,
             },
             {
@@ -2397,7 +2498,7 @@ export default function App() {
             }
           };
 
-          const wave1Res = await raceTierWave(wave1Tiers, 36000);
+          const wave1Res = await raceTierWave(wave1Tiers, 44000);
           let winningRawUrl = wave1Res.rawUrl;
           if (!winningRawUrl && !wave1Res.allQuotaExceeded) {
             const wave2Res = await raceTierWave(wave2Tiers, 32000);
@@ -2499,8 +2600,12 @@ export default function App() {
       return;
     }
 
-    // Chat Mode: Chat with AI (always allowed, even after reaching 100k token limit)
-    setThinkingLabel('Thinking...');
+    // Chat & Multi-Format File Generation (unlimited)
+    const looksLikeFileTask =
+      /\b(make|create|write|build|generate|export|save|download)\b[\s\S]{0,60}\b(file|files|zip|pdf|csv|json|txt|html|css|js|ts|py|python|sql|xml|yaml|yml|svg|markdown|md|docx?|script|archive|project|bot)\b/i.test(
+        userPrompt
+      );
+    setThinkingLabel(looksLikeFileTask ? 'Writing files...' : 'Thinking...');
     try {
       const payloadAttachments: Array<{
         name: string;
@@ -2564,7 +2669,7 @@ export default function App() {
           messages: messagesPayload,
           attachments: payloadAttachments,
         }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(75000),
       });
 
       if (!response.ok) {
@@ -2595,10 +2700,27 @@ export default function App() {
         }
       }
 
-      const finalHistory: Message[] = [
-        ...updatedUserHistory,
-        { role: 'assistant', content: data.content },
-      ];
+      const parsed = extractFileArtifactsFromText(String(data.content || ''), userPrompt || resolvedVoiceText);
+      const thoughtSec = Math.max(1, Math.round((Date.now() - (thinkingStartedAtRef.current || Date.now())) / 1000));
+      const realThought =
+        (typeof data.thought === 'string' ? data.thought.trim() : '') ||
+        parsed.thought ||
+        '';
+      const assistantMessage: Message = {
+        role: 'assistant',
+        content: parsed.cleanText || String(data.content || ''),
+        ...(parsed.files.length > 0 ? { generatedFiles: parsed.files } : {}),
+        ...(realThought ? { thought: realThought } : {}),
+        ...(parsed.steps.length > 0 ? { steps: parsed.steps } : {}),
+        ...(realThought
+          ? { stepSummary: `Thought for ${thoughtSec}s` }
+          : parsed.stepSummary
+          ? { stepSummary: parsed.stepSummary }
+          : {}),
+      };
+
+      const finalHistory: Message[] = [...updatedUserHistory, assistantMessage];
+      setAnimatedMessageIdx(updatedUserHistory.length);
       setMessages(finalHistory);
       syncSession(currentSessionId, finalHistory);
     } catch (err: any) {
@@ -2611,6 +2733,32 @@ export default function App() {
       setIsThinking(false);
       setPendingMode(null);
     }
+  };
+
+  const handleMessageFeedback = (msgIdx: number, val: 'up' | 'down') => {
+    setMessages((prev) => {
+      const next = prev.map((m, i) =>
+        i === msgIdx ? { ...m, feedback: m.feedback === val ? null : val } : m
+      );
+      if (activeSessionId) {
+        syncSession(activeSessionId, next);
+      }
+      return next;
+    });
+  };
+
+  const handleRegenerateMessage = (assistantIdx: number) => {
+    if (isThinking) return;
+    let promptText = '';
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') {
+        promptText = (messages[i].content || messages[i].voiceTranscript || '').trim();
+        break;
+      }
+    }
+    if (!promptText) return;
+    const trimmedHistory = messages.slice(0, assistantIdx);
+    handleSend(promptText, trimmedHistory);
   };
 
   const hasContent =
@@ -2631,17 +2779,11 @@ export default function App() {
   const usagePercentSvg = Number((usageRatio * 100).toFixed(2));
   const usagePercentDisplay = Math.round(usageRatio * 100);
 
-  // Placeholder text for the modes
+  // Clean unified placeholder text (mode selector removed)
   const getPlaceholderText = () => {
     if (isRecording) return 'Recording voice...';
     if (recordedVoice) return 'Add an optional message or click Run to send voice...';
-    if (chatMode === 'photo') {
-      return attachedFiles.some((f) => f.type === 'image')
-        ? 'Describe how you want to edit this photo...'
-        : 'Describe the photo you want to generate...';
-    }
-    if (chatMode === 'video') return 'Describe the video you want to generate...';
-    return 'Ask a question...';
+    return 'Ask anything, or request photos, videos, or files...';
   };
 
   return (
@@ -2662,21 +2804,17 @@ export default function App() {
                 id="toggle-sidebar-btn"
                 whileTap={{ scale: 0.92 }}
                 onClick={() => {
-                  if (!currentUser) {
-                    setShowLoginModal(true);
-                    return;
-                  }
                   setShowUploadMenu(false);
-                  setShowModeMenu(false);
                   setIsSidebarOpen((prev) => !prev);
                 }}
                 className="w-8 h-8 flex items-center justify-center rounded-full neutral-btn shadow-sm cursor-pointer hover:bg-white/10 transition shrink-0"
-                title={isSidebarOpen ? "Close chat history" : "Open chat history"}
+                title={isSidebarOpen ? "Close menu" : "Open menu"}
+                aria-label={isSidebarOpen ? "Close menu" : "Open menu"}
               >
                 <span className="material-symbols-outlined text-[19px]">menu</span>
               </motion.button>
 
-              {/* Mini Chat History Popover */}
+              {/* Full-Height Slide-Over Drawer */}
               <HistorySidebar
                 isOpen={isSidebarOpen}
                 onToggle={() => setIsSidebarOpen((prev) => !prev)}
@@ -2687,6 +2825,17 @@ export default function App() {
                 onNewChat={handleNewChat}
                 onRenameSession={handleRenameSession}
                 onDeleteSession={handleDeleteSession}
+                onOpenSettings={() => {
+                  if (!currentUser) {
+                    setShowLoginModal(true);
+                    return;
+                  }
+                  if (currentUser?.email) {
+                    setNowTick(Date.now());
+                    setTokenAllowance(loadOrCreateUserAllowance(currentUser.email));
+                  }
+                  setShowProfileModal(true);
+                }}
                 currentUser={currentUser}
               />
 
@@ -2726,7 +2875,6 @@ export default function App() {
                 whileTap={{ scale: 0.96 }}
                 onClick={() => {
                   setShowUploadMenu(false);
-                  setShowModeMenu(false);
                   setIsSidebarOpen(false);
                   if (currentUser?.email) {
                     setNowTick(Date.now());
@@ -2762,7 +2910,12 @@ export default function App() {
         <div
           id="chat-canvas"
           ref={chatCanvasRef}
-          className={`flex-1 min-h-0 w-full px-4 sm:px-6 lg:px-10 py-4 flex flex-col z-10 ${
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            setShowScrollDownBtn(distanceFromBottom > 120);
+          }}
+          className={`flex-1 min-h-0 w-full px-4 sm:px-6 lg:px-10 py-4 flex flex-col z-10 relative ${
             messages.length === 0 && !isThinking
               ? 'overflow-hidden touch-none'
               : 'overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y'
@@ -2798,7 +2951,7 @@ export default function App() {
               </motion.h1>
             </motion.div>
           ) : (
-            <div className="space-y-5 w-full max-w-6xl mx-auto flex-1">
+            <div className="space-y-6 w-full max-w-4xl mx-auto flex-1 pb-2">
               <AnimatePresence initial={false}>
               {messages.map((msg, idx) => (
                 <motion.div
@@ -2815,7 +2968,7 @@ export default function App() {
                   {msg.role === 'user' ? (
                     <div className="max-w-[85%] sm:max-w-[75%] flex flex-col items-end">
                       <div
-                        className="w-full bg-[#2a2a2a] text-white px-4 py-2.5 rounded-2xl text-[14.5px] leading-relaxed break-words border border-white/[0.08] space-y-2.5 shadow-sm"
+                        className="w-full bg-[#1b365d] text-[#f3f6fc] px-4 py-2.5 rounded-[22px] text-[15px] leading-relaxed break-words border border-[#2c4d7c]/45 space-y-2.5 shadow-sm"
                       >
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-0.5 pb-0.5">
@@ -2851,7 +3004,7 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="max-w-full w-full ai-output text-[#e3e3e3] px-2 py-1 text-[14.5px]">
+                    <div className="max-w-full w-full ai-output text-[#eceeef] px-1 py-0.5 text-[15.5px]">
                       {msg.generatedVideo ? (
                         <motion.div
                           initial={{ opacity: 0, scale: 0.97 }}
@@ -2960,8 +3113,17 @@ export default function App() {
                           </div>
                         </motion.div>
                       ) : (
-                        /* Sanitized Markdown Text Response for chat */
-                        <div dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(msg.content) }} />
+                        <AssistantMessageContent
+                          content={msg.content}
+                          generatedFiles={msg.generatedFiles}
+                          thought={msg.thought}
+                          steps={msg.steps}
+                          stepSummary={msg.stepSummary}
+                          feedback={msg.feedback}
+                          animateReveal={animatedMessageIdx === idx}
+                          onFeedback={(val) => handleMessageFeedback(idx, val)}
+                          onRegenerate={() => handleRegenerateMessage(idx)}
+                        />
                       )}
                     </div>
                   )}
@@ -2991,19 +3153,14 @@ export default function App() {
                           : 'max-w-lg'
                       }`}
                     >
-                      <div className="mb-3 flex items-center gap-2.5 px-0.5">
-                        <svg
-                          viewBox="0 0 24 24"
-                          className="w-[18px] h-[18px] text-[#e3e3e3] creation-sparkle shrink-0"
-                          fill="currentColor"
-                          aria-hidden="true"
-                        >
-                          <path d="M10.5 3.5C10.9 7.2 12.8 9.1 16.5 9.5C12.8 9.9 10.9 11.8 10.5 15.5C10.1 11.8 8.2 9.9 4.5 9.5C8.2 9.1 10.1 7.2 10.5 3.5Z" />
-                          <path d="M18 13.5C18.25 15.6 19.4 16.75 21.5 17C19.4 17.25 18.25 18.4 18 20.5C17.75 18.4 16.6 17.25 14.5 17C16.6 16.75 17.75 15.6 18 13.5Z" />
-                        </svg>
-                        <span className="thinking-shimmer text-[14.5px] font-normal tracking-tight">
-                          {thinkingLabel || 'Creating your image'}
-                        </span>
+                      <div className="mb-3">
+                        <ClaudeThinkingBlock
+                          promptPreview={messages[messages.length - 1]?.content || ''}
+                          mode="photo"
+                          thinkingLabel={thinkingLabel || 'Creating your image'}
+                          hasMedia={Boolean(messages[messages.length - 1]?.attachments?.some((a) => a.type !== 'audio'))}
+                          hasVoice={Boolean(messages[messages.length - 1]?.attachments?.some((a) => a.type === 'audio'))}
+                        />
                       </div>
 
                       <div
@@ -3031,24 +3188,19 @@ export default function App() {
                           : 'max-w-2xl'
                       }`}
                     >
-                      <div className="mb-3 flex items-center justify-between gap-3 px-0.5">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="w-[18px] h-[18px] text-[#e3e3e3] creation-sparkle shrink-0"
-                            fill="currentColor"
-                            aria-hidden="true"
-                          >
-                            <path d="M10.5 3.5C10.9 7.2 12.8 9.1 16.5 9.5C12.8 9.9 10.9 11.8 10.5 15.5C10.1 11.8 8.2 9.9 4.5 9.5C8.2 9.1 10.1 7.2 10.5 3.5Z" />
-                            <path d="M18 13.5C18.25 15.6 19.4 16.75 21.5 17C19.4 17.25 18.25 18.4 18 20.5C17.75 18.4 16.6 17.25 14.5 17C16.6 16.75 17.75 15.6 18 13.5Z" />
-                          </svg>
-                          <span className="thinking-shimmer text-[14.5px] font-normal tracking-tight">
-                            {thinkingLabel}
-                          </span>
-                        </div>
-                        <span className="text-[13px] font-medium text-[#e3e3e3] tabular-nums shrink-0">
-                          {videoProgress}%
-                        </span>
+                      <div className="mb-3">
+                        <ClaudeThinkingBlock
+                          promptPreview={messages[messages.length - 1]?.content || ''}
+                          mode="video"
+                          thinkingLabel={thinkingLabel}
+                          hasMedia={Boolean(messages[messages.length - 1]?.attachments?.some((a) => a.type !== 'audio'))}
+                          hasVoice={Boolean(messages[messages.length - 1]?.attachments?.some((a) => a.type === 'audio'))}
+                          rightAccessory={
+                            <span className="text-[13px] font-medium text-[#e3e3e3] tabular-nums shrink-0">
+                              {videoProgress}%
+                            </span>
+                          }
+                        />
                       </div>
 
                       <div
@@ -3096,20 +3248,42 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex items-center gap-1" aria-hidden="true">
-                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 thinking-dot [animation-delay:0ms]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 thinking-dot [animation-delay:150ms]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-purple-400 thinking-dot [animation-delay:300ms]" />
-                      </div>
-                      <span className="thinking-shimmer text-[14px] font-medium">{thinkingLabel}</span>
-                    </div>
+                    <ClaudeThinkingBlock
+                      promptPreview={messages[messages.length - 1]?.content || ''}
+                      mode={pendingMode || 'chat'}
+                      thinkingLabel={thinkingLabel}
+                      hasMedia={Boolean(messages[messages.length - 1]?.attachments?.some((a) => a.type !== 'audio'))}
+                      hasVoice={Boolean(messages[messages.length - 1]?.attachments?.some((a) => a.type === 'audio'))}
+                    />
                   )}
                 </motion.div>
               )}
               </AnimatePresence>
             </div>
           )}
+
+          {/* Floating Scroll-to-Bottom Button matching Screenshot 2 */}
+          <AnimatePresence>
+            {showScrollDownBtn && messages.length > 0 && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, scale: 0.85, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.85, y: 8 }}
+                transition={{ duration: 0.16 }}
+                onClick={() => {
+                  chatCanvasRef.current?.scrollTo({
+                    top: chatCanvasRef.current.scrollHeight,
+                    behavior: 'smooth',
+                  });
+                }}
+                className="sticky bottom-2 mx-auto w-9 h-9 rounded-full bg-[#242529]/95 border border-white/15 text-[#e3e3e3] hover:text-white shadow-xl flex items-center justify-center cursor-pointer z-30 backdrop-blur-md"
+                aria-label="Scroll to latest message"
+              >
+                <span className="material-symbols-outlined text-[18px]">arrow_downward</span>
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Hidden Native File Inputs */}
@@ -3211,102 +3385,6 @@ export default function App() {
           )}
           </AnimatePresence>
 
-          {/* Mode Selector Menu (3 Options: Chat, Photo, Video) */}
-          <AnimatePresence>
-          {showModeMenu && (
-            <motion.div 
-              id="mode-menu" 
-              initial={{ opacity: 0, y: 8, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 6, scale: 0.97 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute left-10 bottom-16 sm:bottom-20 bg-[#252525] rounded-2xl p-1.5 shadow-2xl z-30 w-48 border border-white/10 origin-bottom-left"
-            >
-              {/* Option 1: Chat mode */}
-              <button 
-                onClick={() => {
-                  setChatMode('chat');
-                  setShowModeMenu(false);
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2 text-[12.5px] rounded-xl transition text-left cursor-pointer ${
-                  chatMode === 'chat' ? 'bg-white/10 text-white font-medium' : 'text-[#d4d4d4] hover:bg-white/5'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="material-symbols-outlined text-[18px] text-blue-400">chat_bubble</span>
-                  <div>
-                    <p className="leading-tight">Chat</p>
-                    <p className="text-[10.5px] text-[#8e8e8e]">Chat with AI</p>
-                  </div>
-                </div>
-                {chatMode === 'chat' && (
-                  <span className="material-symbols-outlined text-[16px] text-blue-400">check</span>
-                )}
-              </button>
-
-              {/* Option 2: Photo mode */}
-              <button 
-                disabled={isTokenLimitReached}
-                onClick={() => {
-                  if (isTokenLimitReached) return;
-                  setChatMode('photo');
-                  setShowModeMenu(false);
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2 text-[12.5px] rounded-xl transition text-left ${
-                  isTokenLimitReached
-                    ? 'opacity-45 cursor-not-allowed text-[#9e9e9e]'
-                    : chatMode === 'photo'
-                    ? 'bg-white/10 text-white font-medium cursor-pointer'
-                    : 'text-[#d4d4d4] hover:bg-white/5 cursor-pointer'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="material-symbols-outlined text-[18px] text-emerald-400">image</span>
-                  <div>
-                    <p className="leading-tight">Photo</p>
-                    <p className="text-[10.5px] text-[#8e8e8e]">
-                      {isTokenLimitReached ? '100k limit reached' : 'Generate photos'}
-                    </p>
-                  </div>
-                </div>
-                {chatMode === 'photo' && !isTokenLimitReached && (
-                  <span className="material-symbols-outlined text-[16px] text-emerald-400">check</span>
-                )}
-              </button>
-
-              {/* Option 3: Video mode */}
-              <button 
-                disabled={isTokenLimitReached}
-                onClick={() => {
-                  if (isTokenLimitReached) return;
-                  setChatMode('video');
-                  setShowModeMenu(false);
-                }}
-                className={`w-full flex items-center justify-between px-3 py-2 text-[12.5px] rounded-xl transition text-left ${
-                  isTokenLimitReached
-                    ? 'opacity-45 cursor-not-allowed text-[#9e9e9e]'
-                    : chatMode === 'video'
-                    ? 'bg-white/10 text-white font-medium cursor-pointer'
-                    : 'text-[#d4d4d4] hover:bg-white/5 cursor-pointer'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="material-symbols-outlined text-[18px] text-purple-400">videocam</span>
-                  <div>
-                    <p className="leading-tight">Video</p>
-                    <p className="text-[10.5px] text-[#8e8e8e]">
-                      {isTokenLimitReached ? '100k limit reached' : 'Generate video'}
-                    </p>
-                  </div>
-                </div>
-                {chatMode === 'video' && !isTokenLimitReached && (
-                  <span className="material-symbols-outlined text-[16px] text-purple-400">check</span>
-                )}
-              </button>
-            </motion.div>
-          )}
-          </AnimatePresence>
-
           {/* Rotating 5-Color Glowing Border */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
@@ -3321,7 +3399,7 @@ export default function App() {
               className="relative bg-[#252525] rounded-[24px] p-3 sm:p-4 z-20 w-full cursor-text"
               onClick={(e) => {
                 const target = e.target as HTMLElement;
-                if (!target.closest('button') && !target.closest('#upload-menu') && !target.closest('#mode-menu')) {
+                if (!target.closest('button') && !target.closest('#upload-menu')) {
                   textareaRef.current?.focus({ preventScroll: true });
                 }
               }}
@@ -3461,7 +3539,6 @@ export default function App() {
 
               <div className="flex items-center justify-between pt-1">
                 <div className="flex items-center gap-2">
-                  {/* Add File Button */}
                   <motion.button 
                     id="add-file-btn" 
                     type="button" 
@@ -3472,60 +3549,11 @@ export default function App() {
                         setShowLoginModal(true);
                         return;
                       }
-                      setShowModeMenu(false);
                       setShowUploadMenu((prev) => !prev);
                     }}
                     className="w-8 h-8 rounded-full flex items-center justify-center neutral-btn shadow-sm cursor-pointer hover:bg-white/10 transition relative"
                   >
                     <span className="material-symbols-outlined text-[18px]">add</span>
-                  </motion.button>
-
-                  {/* Mode Selector Button (3 Options: Chat, Photo, Video) */}
-                  <motion.button
-                    id="mode-selector-btn"
-                    type="button"
-                    whileTap={{ scale: 0.94 }}
-                    onClick={() => {
-                      if (!currentUser) {
-                        setShowLoginModal(true);
-                        return;
-                      }
-                      setShowUploadMenu(false);
-                      setShowModeMenu((prev) => !prev);
-                    }}
-                    className="h-8 px-2.5 rounded-full neutral-btn shadow-sm cursor-pointer hover:bg-white/10 transition flex items-center gap-1.5 text-[12px] font-medium text-[#d1d5db]"
-                    title="Change Mode"
-                  >
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.span
-                        key={chatMode}
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.14 }}
-                        className="flex items-center gap-1.5"
-                      >
-                        {chatMode === 'chat' && (
-                          <>
-                            <span className="material-symbols-outlined text-[16px] text-blue-400">chat_bubble</span>
-                            <span>Chat</span>
-                          </>
-                        )}
-                        {chatMode === 'photo' && (
-                          <>
-                            <span className="material-symbols-outlined text-[16px] text-emerald-400">image</span>
-                            <span className="text-emerald-300">Photo</span>
-                          </>
-                        )}
-                        {chatMode === 'video' && (
-                          <>
-                            <span className="material-symbols-outlined text-[16px] text-purple-400">videocam</span>
-                            <span className="text-purple-300">Video</span>
-                          </>
-                        )}
-                      </motion.span>
-                    </AnimatePresence>
-                    <span className="material-symbols-outlined text-[14px] text-gray-400">expand_more</span>
                   </motion.button>
                 </div>
 
@@ -3553,7 +3581,7 @@ export default function App() {
                     id="run-btn" 
                     whileTap={hasContent && !isThinking ? { scale: 0.94 } : undefined}
                     disabled={!hasContent || isThinking}
-                    onClick={handleSend}
+                    onClick={() => handleSend()}
                     className={
                       hasContent && !isThinking
                         ? "px-4 py-1.5 bg-white text-black text-[13px] font-semibold rounded-xl cursor-pointer hover:bg-gray-200 transition-all duration-150 flex items-center gap-1 shadow-sm"

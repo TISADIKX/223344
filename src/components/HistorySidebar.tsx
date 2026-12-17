@@ -12,8 +12,11 @@ interface HistorySidebarProps {
   onNewChat: () => void;
   onRenameSession: (sessionId: string, newTitle: string) => void;
   onDeleteSession: (sessionId: string) => void;
+  onOpenSettings: () => void;
   currentUser?: UserAccount | null;
 }
+
+type DrawerView = 'main' | 'all';
 
 export const HistorySidebar: React.FC<HistorySidebarProps> = ({
   isOpen,
@@ -24,25 +27,26 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
   onNewChat,
   onRenameSession,
   onDeleteSession,
+  onOpenSettings,
   currentUser,
 }) => {
+  const [drawerView, setDrawerView] = useState<DrawerView>('main');
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [heldSessionId, setHeldSessionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const editInputRef = useRef<HTMLInputElement>(null);
-  const holdTimerRef = useRef<any>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Reset transient row states when mini panel closes or user switches accounts
   useEffect(() => {
     if (!isOpen) {
+      setDrawerView('main');
       setEditingSessionId(null);
       setHeldSessionId(null);
       setSearchQuery('');
     }
   }, [isOpen, currentUser?.uid, currentUser?.email]);
 
-  // Focus input when editing starts
   useEffect(() => {
     if (editingSessionId && editInputRef.current) {
       editInputRef.current.focus();
@@ -50,7 +54,6 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
     }
   }, [editingSessionId]);
 
-  // Clear held delete state on outside click
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
@@ -62,17 +65,19 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const sortedSessions = [...sessions]
-    .sort((a, b) => {
-      const timeA = a.updatedAt || a.createdAt || 0;
-      const timeB = b.updatedAt || b.createdAt || 0;
-      return timeB - timeA;
-    })
-    .filter((s) =>
-      searchQuery.trim()
-        ? s.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
-        : true
-    );
+  const sortedSessions = [...sessions].sort((a, b) => {
+    const timeA = a.updatedAt || a.createdAt || 0;
+    const timeB = b.updatedAt || b.createdAt || 0;
+    return timeB - timeA;
+  });
+
+  const filteredSessions = sortedSessions.filter((s) =>
+    searchQuery.trim()
+      ? s.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
+      : true
+  );
+
+  const recentPreviewSessions = sortedSessions.slice(0, 6);
 
   const handleSaveRename = (sessionId: string) => {
     if (editingTitle.trim()) {
@@ -102,224 +107,278 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
     }
   };
 
+  const renderSessionRow = (session: ChatSession) => {
+    const isActive = session.id === activeSessionId;
+    const isEditing = editingSessionId === session.id;
+    const isHeld = heldSessionId === session.id;
+
+    return (
+      <div
+        key={session.id}
+        onMouseDown={() => startHold(session.id)}
+        onMouseUp={cancelHold}
+        onMouseLeave={cancelHold}
+        onTouchStart={() => startHold(session.id)}
+        onTouchEnd={cancelHold}
+        onTouchCancel={cancelHold}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setHeldSessionId(session.id);
+        }}
+        onClick={() => {
+          if (!isEditing && !isHeld) {
+            onSelectSession(session);
+            onClose();
+          }
+        }}
+        className={`group relative rounded-xl px-2.5 py-2.5 -mx-2.5 flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer ${
+          isHeld
+            ? 'bg-white/[0.1] text-white'
+            : isActive
+            ? 'bg-white/[0.07] text-white'
+            : 'text-[#eceeef] hover:bg-white/[0.05] hover:text-white'
+        }`}
+      >
+        <div className="flex items-center min-w-0 flex-1">
+          {isEditing ? (
+            <div
+              className="flex items-center gap-1.5 flex-1 min-w-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <input
+                ref={editInputRef}
+                type="text"
+                value={editingTitle}
+                onChange={(e) => setEditingTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveRename(session.id);
+                  if (e.key === 'Escape') setEditingSessionId(null);
+                }}
+                className="w-full bg-[#1f2024] border border-white/25 text-white text-[14px] px-2.5 py-1 rounded-lg outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleSaveRename(session.id)}
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-emerald-400 hover:bg-emerald-500/10 transition cursor-pointer shrink-0"
+                title="Save"
+              >
+                <span className="material-symbols-outlined text-[16px]">check</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingSessionId(null)}
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+                title="Cancel"
+              >
+                <span className="material-symbols-outlined text-[16px]">close</span>
+              </button>
+            </div>
+          ) : (
+            <p className="text-[15px] font-normal truncate leading-snug">
+              {session.title}
+            </p>
+          )}
+        </div>
+
+        <AnimatePresence>
+          {!isEditing && isHeld && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.92, x: 6 }}
+              animate={{ opacity: 1, scale: 1, x: 0 }}
+              exit={{ opacity: 0, scale: 0.92, x: 6 }}
+              transition={{ duration: 0.14 }}
+              className="held-delete-container flex items-center gap-1 shrink-0 z-20"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSessionId(session.id);
+                  setEditingTitle(session.title);
+                  setHeldSessionId(null);
+                }}
+                className="h-7 px-2 bg-[#2c2d32] hover:bg-[#383a40] border border-white/10 text-white rounded-lg flex items-center text-[12px] font-medium transition cursor-pointer"
+                title="Rename chat"
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                onClick={(e) => handleDelete(session.id, e)}
+                className="h-7 px-2.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/25 text-rose-200 rounded-lg flex items-center gap-1 text-[12px] font-medium transition cursor-pointer"
+                title="Delete chat"
+              >
+                <span className="material-symbols-outlined text-[14px]">delete</span>
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  };
+
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.aside
-          id="history-sidebar"
-          aria-label="Chat history"
-          initial={{ opacity: 0, scale: 0.94, y: -10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.94, y: -8 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="absolute left-0 top-10 z-50 w-[264px] sm:w-[288px] max-w-[calc(100vw-2rem)] bg-[#252525]/95 backdrop-blur-xl border border-white/10 rounded-2xl p-2.5 shadow-2xl flex flex-col select-none origin-top-left"
-        >
-          {/* Compact Top Bar with Brand and New Button */}
-          <div className="flex items-center justify-between gap-2 px-1 pb-2 border-b border-white/[0.08] shrink-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <img src="./logo-icon.svg" alt="BloopX" className="w-4.5 h-4.5 object-contain shrink-0" />
-              <span className="text-[13px] font-semibold text-white tracking-tight truncate leading-tight">
-                History
-              </span>
+        <div className="fixed inset-0 z-50 flex select-none">
+          {/* Scrim overlay showing peek of chat workspace on the right */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={onClose}
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+            aria-hidden="true"
+          />
+
+          {/* Full-Height Slide-Over Left Drawer matching screenshot */}
+          <motion.aside
+            id="history-sidebar"
+            aria-label="Navigation menu"
+            initial={{ x: '-100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '-100%' }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-10 h-full w-[84%] max-w-[330px] bg-[#161618] border-r border-white/[0.06] flex flex-col justify-between shadow-2xl"
+          >
+            {/* Top Brand Header */}
+            <div className="px-6 pt-[max(1.35rem,env(safe-area-inset-top))] pb-4 flex items-center justify-between shrink-0">
+              {drawerView === 'main' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNewChat();
+                    onClose();
+                  }}
+                  className="font-sans text-[22px] font-semibold tracking-tight text-white leading-none cursor-pointer text-left"
+                >
+                  BloopX
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerView('main');
+                    setSearchQuery('');
+                  }}
+                  className="inline-flex items-center gap-2 text-[15px] font-medium text-[#d1d5db] hover:text-white transition cursor-pointer min-h-[36px]"
+                >
+                  <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+                  <span>All chats</span>
+                </button>
+              )}
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+
+            {/* Scrollable Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y px-6 pb-4 font-sans">
+              {drawerView === 'main' && (
+                <div>
+                  {/* Recents */}
+                  <p className="text-[13px] font-normal text-[#8e9299] mb-2">Recents</p>
+
+                  {recentPreviewSessions.length === 0 ? (
+                    <div className="py-3 text-[14px] text-[#7e828a]">
+                      {currentUser
+                        ? 'No recent chats yet.'
+                        : 'Sign in via Settings to sync your chats.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {recentPreviewSessions.map((session) => renderSessionRow(session))}
+                    </div>
+                  )}
+
+                  {/* View all > */}
+                  <button
+                    type="button"
+                    onClick={() => setDrawerView('all')}
+                    className="w-full py-2.5 mt-1 flex items-center justify-between text-[15px] font-normal text-[#a3a7af] hover:text-white transition cursor-pointer"
+                  >
+                    <span>View all</span>
+                    <span className="material-symbols-outlined text-[19px] text-[#8e9299]">
+                      chevron_right
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {drawerView === 'all' && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2 bg-[#202124] border border-white/10 rounded-xl px-3 h-10 focus-within:border-white/25 transition-colors">
+                    <span className="material-symbols-outlined text-[18px] text-[#8e9299]">
+                      search
+                    </span>
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search chats..."
+                      className="w-full bg-transparent text-[14px] text-white placeholder-[#8e9299] outline-none"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="text-gray-400 hover:text-white flex items-center cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">close</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredSessions.length === 0 ? (
+                    <div className="py-8 text-center text-[14px] text-[#8e9299]">
+                      {searchQuery.trim()
+                        ? 'No matching chats found.'
+                        : currentUser
+                        ? 'No saved conversations yet.'
+                        : 'Sign in to view your saved conversations.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {filteredSessions.map((session) => renderSessionRow(session))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+            </div>
+
+            {/* Bottom Pinned Action Bar matching screenshot */}
+            <div className="px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3 flex items-center justify-between shrink-0">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                onClick={() => {
+                  onClose();
+                  onOpenSettings();
+                }}
+                className="w-11 h-11 rounded-full bg-[#2a2b2f] hover:bg-[#35373c] text-[#eceeef] flex items-center justify-center transition shadow-md cursor-pointer"
+                title="Settings & Account"
+                aria-label="Settings and Account"
+              >
+                <span className="material-symbols-outlined text-[21px]">settings</span>
+              </motion.button>
+
               <motion.button
                 id="sidebar-new-chat-btn"
                 type="button"
-                whileTap={{ scale: 0.94 }}
+                whileTap={{ scale: 0.92 }}
                 onClick={() => {
                   onNewChat();
                   onClose();
                 }}
-                className="h-7 px-3 rounded-lg bg-[#323232] hover:bg-[#3e3e3e] border border-white/10 text-[12px] font-medium text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                className="w-11 h-11 rounded-full bg-[#eceeef] hover:bg-white text-[#141416] flex items-center justify-center transition shadow-lg cursor-pointer"
                 title="New chat"
                 aria-label="New chat"
               >
-                <span>New</span>
-              </motion.button>
-
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.9 }}
-                onClick={onClose}
-                className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
-                title="Close"
-                aria-label="Close history"
-              >
-                <span className="material-symbols-outlined text-[16px]">close</span>
+                <span className="material-symbols-outlined text-[21px]">edit_square</span>
               </motion.button>
             </div>
-          </div>
-
-          {/* Compact Quick Filter when multiple chats exist */}
-          {sessions.length > 4 && (
-            <div className="pt-2 pb-1 px-0.5 shrink-0">
-              <div className="flex items-center gap-1.5 bg-[#191919] border border-white/10 rounded-lg px-2.5 h-7 focus-within:border-white/25 transition-colors">
-                <span className="material-symbols-outlined text-[14px] text-[#8e8e8e]">search</span>
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter chats..."
-                  className="w-full bg-transparent text-[11.5px] text-white placeholder-[#8e8e8e] outline-none"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="text-gray-400 hover:text-white flex items-center cursor-pointer"
-                    title="Clear filter"
-                  >
-                    <span className="material-symbols-outlined text-[13px]">close</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Mini Scrollable History List */}
-          <div className="mt-1.5 max-h-[245px] sm:max-h-[280px] overflow-y-auto overscroll-y-contain touch-pan-y space-y-0.5">
-            {sortedSessions.length === 0 ? (
-              <motion.div
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.2 }}
-                className="py-6 px-3 flex flex-col items-center justify-center text-center"
-              >
-                <p className="text-[12px] font-medium text-gray-300">
-                  {searchQuery.trim() ? 'No matching chats' : 'No recent chats'}
-                </p>
-                <p className="text-[11px] text-[#8e8e8e] mt-0.5">
-                  {searchQuery.trim()
-                    ? 'Try a different search term.'
-                    : 'Your private conversations appear here.'}
-                </p>
-              </motion.div>
-            ) : (
-              <AnimatePresence initial={false}>
-                {sortedSessions.map((session, idx) => {
-                  const isActive = session.id === activeSessionId;
-                  const isEditing = editingSessionId === session.id;
-                  const isHeld = heldSessionId === session.id;
-
-                  return (
-                    <motion.div
-                      key={session.id}
-                      layout="position"
-                      initial={{ opacity: 0, x: -8 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      exit={{ opacity: 0, x: -12, transition: { duration: 0.14 } }}
-                      transition={{
-                        duration: 0.18,
-                        delay: Math.min(idx * 0.025, 0.16),
-                        ease: [0.16, 1, 0.3, 1],
-                      }}
-                      whileHover={!isEditing && !isHeld ? { x: 2 } : undefined}
-                      onMouseDown={() => startHold(session.id)}
-                      onMouseUp={cancelHold}
-                      onMouseLeave={cancelHold}
-                      onTouchStart={() => startHold(session.id)}
-                      onTouchEnd={cancelHold}
-                      onTouchCancel={cancelHold}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setHeldSessionId(session.id);
-                      }}
-                      onClick={() => {
-                        if (!isEditing && !isHeld) {
-                          onSelectSession(session);
-                          onClose();
-                        }
-                      }}
-                      className={`group relative rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer text-[12.5px] ${
-                        isHeld
-                          ? 'bg-white/12 text-white'
-                          : isActive
-                          ? 'bg-white/10 text-white font-medium'
-                          : 'text-[#d4d4d4] hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      {/* Title or Inline Rename */}
-                      <div className="flex items-center min-w-0 flex-1">
-                        {isEditing ? (
-                          <div
-                            className="flex items-center gap-1 flex-1 min-w-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              ref={editInputRef}
-                              type="text"
-                              value={editingTitle}
-                              onChange={(e) => setEditingTitle(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleSaveRename(session.id);
-                                if (e.key === 'Escape') setEditingSessionId(null);
-                              }}
-                              className="w-full bg-[#191919] border border-white/25 text-white text-[12px] px-2 py-0.5 rounded-md outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => handleSaveRename(session.id)}
-                              className="w-5.5 h-5.5 rounded-md flex items-center justify-center text-emerald-400 hover:bg-emerald-500/10 transition cursor-pointer shrink-0"
-                              title="Save"
-                            >
-                              <span className="material-symbols-outlined text-[14px]">check</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingSessionId(null)}
-                              className="w-5.5 h-5.5 rounded-md flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
-                              title="Cancel"
-                            >
-                              <span className="material-symbols-outlined text-[14px]">close</span>
-                            </button>
-                          </div>
-                        ) : (
-                          <p className="truncate leading-snug">{session.title}</p>
-                        )}
-                      </div>
-
-                      {/* Hold Action: Clean Delete Option */}
-                      <AnimatePresence>
-                        {!isEditing && isHeld && (
-                          <motion.div
-                            initial={{ opacity: 0, scale: 0.9, x: 6 }}
-                            animate={{ opacity: 1, scale: 1, x: 0 }}
-                            exit={{ opacity: 0, scale: 0.9, x: 6 }}
-                            transition={{ duration: 0.14 }}
-                            className="held-delete-container flex items-center gap-1 shrink-0 z-20"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              onClick={(e) => handleDelete(session.id, e)}
-                              className="h-6 px-2.5 bg-[#323232] hover:bg-[#3e3e3e] border border-white/10 text-white hover:text-white rounded-lg flex items-center gap-1 text-[11.5px] font-medium transition cursor-pointer whitespace-nowrap active:scale-[0.96]"
-                              title="Delete chat"
-                            >
-                              <span className="material-symbols-outlined text-[13px]">delete</span>
-                              <span>Delete</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setHeldSessionId(null);
-                              }}
-                              className="w-6 h-6 flex items-center justify-center text-gray-400 hover:text-white rounded-lg hover:bg-white/10 transition cursor-pointer"
-                              title="Cancel"
-                            >
-                              <span className="material-symbols-outlined text-[13px]">close</span>
-                            </button>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </motion.div>
-                  );
-                })}
-              </AnimatePresence>
-            )}
-          </div>
-        </motion.aside>
+          </motion.aside>
+        </div>
       )}
     </AnimatePresence>
   );

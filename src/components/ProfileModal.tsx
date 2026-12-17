@@ -82,7 +82,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 8 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-[280px] sm:max-w-[300px] bg-[#252525] rounded-3xl p-3.5 shadow-2xl border border-white/10 text-white relative flex flex-col space-y-3 origin-center"
+            className="w-full max-w-[288px] sm:max-w-[308px] bg-[#252525] rounded-3xl p-3.5 shadow-2xl border border-white/10 text-white relative flex flex-col space-y-3 origin-center font-sans"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Top Header bar with close button & optional Back button */}
@@ -91,13 +91,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setSubView('main')}
-                  className="flex items-center gap-1 text-[12px] text-gray-400 hover:text-white transition cursor-pointer"
+                  className="flex items-center gap-1 text-[13px] text-gray-300 hover:text-white transition cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-[16px]">arrow_back</span>
                   <span className="font-medium capitalize">{subView}</span>
                 </button>
               ) : (
-                <span className="text-[12px] font-semibold text-gray-400 tracking-tight">Account</span>
+                <span className="text-[13px] font-medium text-gray-300">Account</span>
               )}
 
               <motion.button
@@ -133,17 +133,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           className="w-10 h-10 rounded-full object-cover border border-white/10 bg-black/40"
                         />
                       ) : (
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-[#464646] to-[#323232] border border-white/10 flex items-center justify-center text-[15px] font-semibold text-white">
+                        <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-[#464646] to-[#323232] border border-white/10 flex items-center justify-center text-[15px] font-medium text-white">
                           {userInitial}
                         </div>
                       )}
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-semibold text-white truncate leading-snug">
+                      <p className="text-[13.5px] font-medium text-white truncate leading-snug">
                         {currentUser.name}
                       </p>
-                      <p className="text-[11px] text-[#9e9e9e] truncate leading-tight">
+                      <p className="text-[11.5px] text-[#9e9e9e] truncate leading-tight">
                         {currentUser.email}
                       </p>
                     </div>
@@ -159,8 +159,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-gray-300">
                       <span className="material-symbols-outlined text-[18px]">bar_chart</span>
                     </div>
-                    <span className="text-[13.5px] font-medium text-white flex-1">Usage</span>
-                    <span className="text-[11px] text-gray-400 tabular-nums">
+                    <span className="text-[13.5px] font-normal text-white flex-1">Usage</span>
+                    <span className="text-[11.5px] text-gray-400 tabular-nums">
                       {formatTokenUsageValue(usedTokens)}/100k
                     </span>
                     <span className="material-symbols-outlined text-[16px] text-gray-400">
@@ -178,7 +178,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-gray-300">
                       <span className="material-symbols-outlined text-[18px]">settings</span>
                     </div>
-                    <span className="text-[13.5px] font-medium text-white flex-1">Settings</span>
+                    <span className="text-[13.5px] font-normal text-white flex-1">Settings</span>
                     <span className="material-symbols-outlined text-[16px] text-gray-400">
                       chevron_right
                     </span>
@@ -198,7 +198,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-gray-300">
                       <span className="material-symbols-outlined text-[18px]">logout</span>
                     </div>
-                    <span className="text-[13.5px] font-medium text-white flex-1">Sign out</span>
+                    <span className="text-[13.5px] font-normal text-white flex-1">Sign out</span>
                   </motion.button>
                 </motion.div>
               )}
