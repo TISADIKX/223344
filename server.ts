@@ -4664,6 +4664,7 @@ app.get('/api/live-voice-status', async (req, res) => {
     hfRouterAvailable,
     hfModel: 'Qwen/Qwen3-235B-A22B-Instruct-2507',
     geminiLiveAvailable: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+    geminiLiveWsAvailable: true,
     status: lastHfLiveDiag,
   });
 });

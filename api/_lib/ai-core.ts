@@ -4233,6 +4233,43 @@ export async function handleTtsRequest(params: {
   };
 }
 
+export async function handleLiveVoiceStatusRequest(params?: {
+  clientHfToken?: string;
+}): Promise<{ status: number; body: Record<string, any> }> {
+  const clientHfToken = (params?.clientHfToken || '').trim();
+  const token = clientHfToken || getHfAccessToken();
+  const cooldownActive = !clientHfToken && (isHfPaidRouterInCooldown() || isHfInferenceInCooldown());
+
+  let hfRouterAvailable = false;
+  let status = 'no-token';
+
+  if (token && !cooldownActive) {
+    const testRes = await callHuggingFaceFastLiveChat(
+      [{ role: 'user', content: 'Hi' }],
+      clientHfToken || undefined
+    ).catch(() => null);
+    if (testRes?.content) {
+      hfRouterAvailable = true;
+      status = `ok:${testRes.modelUsed}`;
+    } else {
+      status = isHfPaidRouterInCooldown() || isHfInferenceInCooldown() ? 'credits_exhausted' : 'unavailable';
+    }
+  } else if (cooldownActive) {
+    status = 'credits_exhausted';
+  }
+
+  return {
+    status: 200,
+    body: {
+      hfRouterAvailable,
+      hfModel: 'Qwen/Qwen3-235B-A22B-Instruct-2507',
+      geminiLiveAvailable: Boolean(getGeminiApiKey()),
+      geminiLiveWsAvailable: false,
+      status,
+    },
+  };
+}
+
 export async function handleLiveVoiceRequest(params: {
   messages?: any[];
   audioData?: string;

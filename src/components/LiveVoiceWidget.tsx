@@ -1105,21 +1105,31 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   const startLiveSession = async () => {
     usingFallbackHttpRef.current = false;
 
-    // Prefer Hugging Face's flagship :fastest models whenever HF Router is active
+    // Prefer Hugging Face's flagship :fastest models whenever HF Router is active,
+    // and skip WebSocket /live on serverless hosts (e.g. Vercel) where WS upgrades are unavailable
     let useHfPrimary = false;
+    let wsAvailable = true;
     try {
       const statusRes = await fetch('/api/live-voice-status', {
         signal: AbortSignal.timeout(1800),
       });
       if (statusRes.ok) {
-        const statusData = await statusRes.json();
-        useHfPrimary = Boolean(statusData?.hfRouterAvailable);
+        const contentType = statusRes.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const statusData = await statusRes.json();
+          useHfPrimary = Boolean(statusData?.hfRouterAvailable);
+          if (typeof statusData?.geminiLiveWsAvailable === 'boolean') {
+            wsAvailable = statusData.geminiLiveWsAvailable;
+          }
+        } else {
+          wsAvailable = false;
+        }
       }
     } catch {}
 
     if (!isActiveRef.current) return;
 
-    if (useHfPrimary) {
+    if (useHfPrimary || !wsAvailable) {
       usingFallbackHttpRef.current = true;
       void startHttpListeningCycle();
       return;
