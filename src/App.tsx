@@ -7,11 +7,13 @@ import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import { HistorySidebar } from './components/HistorySidebar';
 import { AuthModal } from './components/AuthModal';
-import { ProfileModal } from './components/ProfileModal';
+import { ProfileModal, ProfileSubView } from './components/ProfileModal';
+import { LiveVoiceWidget } from './components/LiveVoiceWidget';
 import { VoiceAudioPlayer } from './components/VoiceAudioPlayer';
 import { AssistantMessageContent } from './components/AssistantMessageContent';
 import { ClaudeThinkingBlock } from './components/ClaudeThinkingBlock';
 import { extractFileArtifactsFromText } from './lib/fileGenerator';
+import { VOICE_ACTORS } from './lib/voicePresets';
 import {
   applyCanvasPhotoFilterPlan,
   conformVideoToSettingsInBrowser,
@@ -41,6 +43,7 @@ import {
   VideoDuration,
   VideoQuality,
   GenerationSettings,
+  VoiceActorId,
   GeneratedPhoto,
   GeneratedVideo,
   Message,
@@ -55,6 +58,28 @@ const DEFAULT_GENERATION_SETTINGS: GenerationSettings = {
   videoDuration: 10,
   videoAspectRatio: '16:9',
   videoQuality: '720p',
+  voiceActor: 'am_adam',
+  voiceVolume: 0.9,
+  voiceRate: 1.0,
+  voicePitch: 1.0,
+  voiceAutoListen: true,
+};
+
+const VALID_VOICE_ACTOR_IDS = new Set<string>(VOICE_ACTORS.map((v) => v.id));
+
+const makeRequestSignal = (parentController: AbortController, timeoutMs: number): AbortSignal => {
+  const scoped = new AbortController();
+  const onParentAbort = () => scoped.abort();
+  if (parentController.signal.aborted) {
+    scoped.abort();
+    return scoped.signal;
+  }
+  parentController.signal.addEventListener('abort', onParentAbort, { once: true });
+  setTimeout(() => {
+    parentController.signal.removeEventListener('abort', onParentAbort);
+    scoped.abort();
+  }, timeoutMs);
+  return scoped.signal;
 };
 
 const loadSavedGenerationSettings = (): GenerationSettings => {
@@ -62,6 +87,9 @@ const loadSavedGenerationSettings = (): GenerationSettings => {
     const raw = localStorage.getItem('gutiai_generation_settings');
     if (raw) {
       const parsed = JSON.parse(raw);
+      const rawVolume = Number(parsed?.voiceVolume);
+      const rawRate = Number(parsed?.voiceRate);
+      const rawPitch = Number(parsed?.voicePitch);
       return {
         photoQuality:
           parsed?.photoQuality === 'standard' || parsed?.photoQuality === 'hd' || parsed?.photoQuality === 'ultra'
@@ -93,6 +121,22 @@ const loadSavedGenerationSettings = (): GenerationSettings => {
           parsed?.videoQuality === '1080p'
             ? parsed.videoQuality
             : DEFAULT_GENERATION_SETTINGS.videoQuality,
+        voiceActor: VALID_VOICE_ACTOR_IDS.has(parsed?.voiceActor)
+          ? (parsed.voiceActor as VoiceActorId)
+          : DEFAULT_GENERATION_SETTINGS.voiceActor,
+        voiceVolume: Number.isFinite(rawVolume)
+          ? Math.max(0, Math.min(1, rawVolume))
+          : DEFAULT_GENERATION_SETTINGS.voiceVolume,
+        voiceRate: Number.isFinite(rawRate)
+          ? Math.max(0.75, Math.min(1.45, rawRate))
+          : DEFAULT_GENERATION_SETTINGS.voiceRate,
+        voicePitch: Number.isFinite(rawPitch)
+          ? Math.max(0.8, Math.min(1.2, rawPitch))
+          : DEFAULT_GENERATION_SETTINGS.voicePitch,
+        voiceAutoListen:
+          typeof parsed?.voiceAutoListen === 'boolean'
+            ? parsed.voiceAutoListen
+            : DEFAULT_GENERATION_SETTINGS.voiceAutoListen,
       };
     }
   } catch (_e) {}
@@ -287,6 +331,9 @@ export default function App() {
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [profileInitialSubView, setProfileInitialSubView] = useState<ProfileSubView>('main');
+  const [isPromptFocused, setIsPromptFocused] = useState(false);
+  const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
 
   // Voice recording state (max 5 minutes)
   const [isRecording, setIsRecording] = useState(false);
@@ -312,6 +359,8 @@ export default function App() {
   const videoTickCountRef = useRef<number>(0);
   const thinkingStartedAtRef = useRef<number>(0);
   const videoBlobUrlsRef = useRef<Record<string, string>>({});
+  const activeRequestAbortRef = useRef<AbortController | null>(null);
+  const activeGenRunIdRef = useRef<number>(0);
   const sessionsRef = useRef<ChatSession[]>([]);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeScopeRef = useRef<string | null>(null);
@@ -590,13 +639,6 @@ export default function App() {
     }
   }, [inputText]);
 
-  // Focus prompt input on mount on desktop pointers only (avoid triggering mobile scroll/keyboard shift on load)
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches) {
-      textareaRef.current?.focus({ preventScroll: true });
-    }
-  }, []);
-
   // Lock outer document scroll at (0, 0), pin #root strictly to visualViewport, and prevent page-level touch dragging outside scrollable regions
   useLayoutEffect(() => {
     let touchStartY = 0;
@@ -770,16 +812,12 @@ export default function App() {
       (hasAttachedImages || hasPreviousPhotoInChat) &&
       !isPhotoAnalysisOnly &&
       !asksForCodeOrFile &&
-      (/\b(?:edit|change|modify|replace|remove|delete|erase|add|put|turn|recolor|darken|brighten|crop|rotate|flip|blur|enhance|upscale|retouch|restore)\b[\s\S]{0,35}\b(?:photo|image|picture|pic|it|this|that|background|sky|hair|shirt|dress|clothes|color|face|lighting|contrast)\b/i.test(
+      (/\b(?:edit|change|modify|replace|remove|delete|erase|add|put|give|wear|apply|turn|make|convert|recolor|darken|brighten|crop|rotate|flip|blur|sharpen|enhance|upscale|retouch|restore|filter|style|swap|fix|adjust)\b/i.test(
         p
       ) ||
-        /\b(?:black\s*(?:&|and)?\s*white|grayscale|greyscale|sepia|vintage|remove\s+background|blur\s+(?:the\s+)?background)\b/i.test(
+        /\b(?:black\s*(?:&|and)?\s*white|b&w|grayscale|greyscale|sepia|vintage|remove\s+background|blur\s+(?:the\s+)?background|anime|cartoon|watercolor|oil\s+painting|cyberpunk|sunset|warm|cooler|brighter|darker)\b/i.test(
           p
-        ) ||
-        (hasAttachedImages &&
-          /\b(?:make|turn)\b[\s\S]{0,25}\b(?:look|into|style|cartoon|anime|cinematic|bw|dark|bright)\b/i.test(
-            p
-          )));
+        ));
 
     if ((explicitPhotoGen || explicitPhotoEdit) && !isPhotoAnalysisOnly && !asksForCodeOrFile) {
       return 'photo';
@@ -1084,6 +1122,27 @@ export default function App() {
   };
 
 
+  const probeAudioDuration = (url: string): Promise<number> =>
+    new Promise((resolve) => {
+      try {
+        const audioEl = document.createElement('audio');
+        audioEl.preload = 'metadata';
+        const timer = setTimeout(() => resolve(0), 2500);
+        audioEl.onloadedmetadata = () => {
+          clearTimeout(timer);
+          const d = Number(audioEl.duration);
+          resolve(Number.isFinite(d) && d > 0 ? Math.round(d) : 0);
+        };
+        audioEl.onerror = () => {
+          clearTimeout(timer);
+          resolve(0);
+        };
+        audioEl.src = url;
+      } catch {
+        resolve(0);
+      }
+    });
+
   // Files selection
   const handleFilesSelect = async (files: FileList | File[]) => {
     const filesArray = Array.from(files);
@@ -1092,24 +1151,39 @@ export default function App() {
     setUploadError(null);
     const currentPhotos = attachedFiles.filter(f => f.type === 'image');
     const currentVideos = attachedFiles.filter(f => f.type === 'video');
+    const currentAudios = attachedFiles.filter(f => f.type === 'audio');
 
     const isImageFile = (f: File) =>
       f.type.startsWith('image/') || /\.(?:png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(f.name);
     const isVideoFile = (f: File) =>
       f.type.startsWith('video/') || /\.(?:mp4|mov|webm|m4v|mkv|avi|3gp)$/i.test(f.name);
+    const isAudioFile = (f: File) =>
+      f.type.startsWith('audio/') || /\.(?:mp3|wav|ogg|m4a|aac|flac|opus|weba|amr)$/i.test(f.name);
+
+    const inferAudioMime = (f: File) => {
+      if (f.type && f.type.startsWith('audio/')) return f.type.split(';')[0].trim();
+      const ext = f.name.split('.').pop()?.toLowerCase() || '';
+      if (ext === 'mp3') return 'audio/mpeg';
+      if (ext === 'wav') return 'audio/wav';
+      if (ext === 'ogg' || ext === 'opus') return 'audio/ogg';
+      if (ext === 'm4a' || ext === 'aac') return 'audio/mp4';
+      if (ext === 'flac') return 'audio/flac';
+      return 'audio/webm';
+    };
 
     const newPhotos = filesArray.filter(isImageFile);
     const newVideos = filesArray.filter(f => !isImageFile(f) && isVideoFile(f));
+    const newAudios = filesArray.filter(f => !isImageFile(f) && !isVideoFile(f) && isAudioFile(f));
     const unsupportedFiles = filesArray.filter(
-      f => !isImageFile(f) && !isVideoFile(f)
+      f => !isImageFile(f) && !isVideoFile(f) && !isAudioFile(f)
     );
 
-    if (unsupportedFiles.length > 0 && newPhotos.length === 0 && newVideos.length === 0) {
-      setUploadError('Please select an image or video file (PNG, JPG, WebP, or MP4).');
+    if (unsupportedFiles.length > 0 && newPhotos.length === 0 && newVideos.length === 0 && newAudios.length === 0) {
+      setUploadError('Please select an image, video, or audio file (PNG, JPG, MP4, MP3, WAV, M4A).');
       return;
     }
     if (unsupportedFiles.length > 0) {
-      setUploadError('Skipped unsupported file(s). Only image and video files can be attached.');
+      setUploadError('Skipped unsupported file(s). Only image, video, and audio files can be attached.');
     }
 
     const filesToAdd: File[] = [];
@@ -1124,9 +1198,15 @@ export default function App() {
       filesToAdd.push(newVideos[0]);
     }
 
+    const audioSlots = Math.max(0, 3 - currentAudios.length);
+    if (newAudios.length > 0 && audioSlots > 0) {
+      filesToAdd.push(...newAudios.slice(0, audioSlots));
+    }
+
     const processedMedia: AttachedMedia[] = [];
     for (const file of filesToAdd) {
       const isVideo = isVideoFile(file) && !isImageFile(file);
+      const isAudio = isAudioFile(file) && !isImageFile(file) && !isVideo;
       if (isVideo) {
         if (file.size > 25 * 1024 * 1024) {
           setUploadError(`Video "${file.name}" is larger than 25MB. Please pick a smaller video.`);
@@ -1146,6 +1226,36 @@ export default function App() {
           frames: extracted.frames,
           durationSec: extracted.durationSec,
         });
+      } else if (isAudio) {
+        if (file.size > 12 * 1024 * 1024) {
+          setUploadError(`Audio "${file.name}" is larger than 12MB. Please pick a smaller audio file.`);
+          continue;
+        }
+        try {
+          const safeAudioMime = inferAudioMime(file);
+          const base64Data = await fileToBase64(file);
+          const blobUrl = URL.createObjectURL(file);
+          const durationSec = await probeAudioDuration(blobUrl);
+          const previewUrl =
+            file.size <= 1_500_000
+              ? `data:${safeAudioMime};base64,${base64Data}`
+              : blobUrl;
+          if (previewUrl !== blobUrl) {
+            URL.revokeObjectURL(blobUrl);
+          }
+          processedMedia.push({
+            id: `${file.name}-${Date.now()}-${Math.random()}`,
+            file,
+            name: file.name,
+            mimeType: safeAudioMime,
+            type: 'audio',
+            previewUrl,
+            base64Data,
+            durationSec,
+          });
+        } catch {
+          setUploadError(`Could not read audio "${file.name}". Please try another sound file.`);
+        }
       } else {
         try {
           const prepared = await prepareImageAttachment(file);
@@ -1439,6 +1549,7 @@ export default function App() {
   };
 
   const handleNewChat = () => {
+    handleStopGeneration();
     if (isRecording) stopRecording(true);
     discardRecordedVoice();
     setActiveSessionId(null);
@@ -1447,14 +1558,6 @@ export default function App() {
     setInputText('');
     setAttachedFiles([]);
     setActivePhotoIdx(null);
-    setIsThinking(false);
-    setPendingMode(null);
-    setVideoProgress(0);
-    setTimeout(() => {
-      if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches) {
-        textareaRef.current?.focus({ preventScroll: true });
-      }
-    }, 50);
   };
 
   const handleSelectSession = (session: ChatSession) => {
@@ -1543,6 +1646,45 @@ export default function App() {
     }
   };
 
+  const handleStopGeneration = () => {
+    activeGenRunIdRef.current += 1;
+    if (activeRequestAbortRef.current) {
+      activeRequestAbortRef.current.abort();
+      activeRequestAbortRef.current = null;
+    }
+    setIsThinking(false);
+    setPendingMode(null);
+    setVideoProgress(0);
+    videoProgressFloorRef.current = 0;
+    videoTickCountRef.current = 0;
+    setThinkingLabel('Thinking...');
+  };
+
+  const handleAppendLiveVoiceTurn = (userText: string, assistantText: string) => {
+    const cleanUser = userText.trim();
+    const cleanAssistant = assistantText.trim();
+    if (!cleanUser && !cleanAssistant) return;
+
+    const added: Message[] = [];
+    if (cleanUser) added.push({ role: 'user', content: cleanUser });
+    if (cleanAssistant) added.push({ role: 'assistant', content: cleanAssistant });
+
+    setMessages((prev) => {
+      const next = [...prev, ...added];
+      if (currentUser) {
+        let sessId = activeSessionIdRef.current;
+        if (!sessId) {
+          sessId = 'chat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+          setActiveSessionId(sessId);
+          syncSession(sessId, next, (cleanUser || 'Live voice chat').slice(0, 36));
+        } else {
+          syncSession(sessId, next);
+        }
+      }
+      return next;
+    });
+  };
+
   // Submit Prompt / Voice to AI with automatic Photo / Video / File / Chat intent routing
   const handleSend = async (overrideText?: string, baseMessagesOverride?: Message[]) => {
     if (!currentUser) {
@@ -1558,10 +1700,21 @@ export default function App() {
 
     if (!text && currentAttachments.length === 0 && !currentVoice) return;
 
+    activeGenRunIdRef.current += 1;
+    const runId = activeGenRunIdRef.current;
+    if (activeRequestAbortRef.current) {
+      activeRequestAbortRef.current.abort();
+    }
+    const reqController = new AbortController();
+    activeRequestAbortRef.current = reqController;
+    const isCancelled = () =>
+      reqController.signal.aborted || activeGenRunIdRef.current !== runId;
+
     const messageAttachments: MessageAttachment[] = currentAttachments.map((a) => ({
       name: a.name,
       type: a.type,
       previewUrl: a.previewUrl,
+      ...(a.type === 'audio' && typeof a.durationSec === 'number' ? { durationSeconds: a.durationSec } : {}),
     }));
 
     if (currentVoice) {
@@ -1624,6 +1777,8 @@ export default function App() {
     if (!userPrompt && !currentVoice && currentAttachments.length > 0) {
       userPrompt = currentAttachments.some((a) => a.type === 'video')
         ? 'Please analyze this video and explain its key content.'
+        : currentAttachments.some((a) => a.type === 'audio') && !currentAttachments.some((a) => a.type === 'image')
+        ? 'Please listen to and analyze this audio clip in detail (describe speech, sounds, music, mood, and any key details).'
         : 'Please examine and describe these photos in detail.';
     }
 
@@ -1679,7 +1834,9 @@ export default function App() {
             mimeType: currentVoice.mimeType,
             transcriptHint: currentVoice.speechTranscript,
           }),
+          signal: makeRequestSignal(reqController, 15000),
         });
+        if (isCancelled()) return;
         if (res.ok) {
           const data = await res.json();
           const spoken =
@@ -1693,7 +1850,10 @@ export default function App() {
             }
           }
         }
-      } catch {}
+      } catch {
+        if (isCancelled()) return;
+      }
+      if (isCancelled()) return;
       if (!resolvedVoiceText) {
         resolvedVoiceText = currentVoice.speechTranscript?.trim() || '';
       }
@@ -1819,11 +1979,13 @@ export default function App() {
               ...(sourceImagePayload ? { sourceImage: sourceImagePayload } : {}),
               ...(additionalImagesPayload ? { additionalImages: additionalImagesPayload } : {}),
             }),
-            signal: AbortSignal.timeout(isPhotoEditRequest ? 65000 : 30000),
+            signal: makeRequestSignal(reqController, isPhotoEditRequest ? 65000 : 45000),
           });
+          if (isCancelled()) return;
 
           if (response.ok) {
             const data = await response.json();
+            if (isCancelled()) return;
             if (
               data?.aspectRatio === '1:1' ||
               data?.aspectRatio === '16:9' ||
@@ -1841,6 +2003,9 @@ export default function App() {
             }
             if (typeof data?.hordeJobId === 'string' && data.hordeJobId) {
               serverHordeJobId = data.hordeJobId;
+            }
+            if (typeof data?.strength === 'number') {
+              serverEditStrength = data.strength;
             }
 
             const imageUrl = data?.imageUrl;
@@ -1867,23 +2032,40 @@ export default function App() {
             }
           }
         } catch {
+          if (isCancelled()) return;
           // Server endpoint timed out or errored on Vercel; seamlessly hand off to browser direct failover below
         }
+
+        if (isCancelled()) return;
 
         // Browser-side async failover (bypasses Vercel 10s/60s timeouts and shared AWS IP ZeroGPU limits)
         if (!generatedUrl) {
           if (isPhotoEditRequest && sourceImagePayload) {
-            if (serverHordeJobId) {
-              generatedUrl = await pollAiHordeImageInBrowser(serverHordeJobId, 48000);
-            }
-            if (!generatedUrl) {
-              generatedUrl = await editPhotoDirectlyInBrowser(
+            const editRacers: Array<Promise<string>> = [
+              editPhotoDirectlyInBrowser(
                 sourceImagePayload.data,
                 cleanPrompt,
                 resolvedAspect,
                 serverEditedPrompt,
-                serverEditStrength
+                serverEditStrength,
+                sourceImagePayload.mimeType
+              ).then((u) => {
+                if (!u) throw new Error('direct_edit_empty');
+                return u;
+              }),
+            ];
+            if (serverHordeJobId) {
+              editRacers.push(
+                pollAiHordeImageInBrowser(serverHordeJobId, 48000).then((u) => {
+                  if (!u) throw new Error('horde_edit_poll_empty');
+                  return u;
+                })
               );
+            }
+            try {
+              generatedUrl = await Promise.any(editRacers);
+            } catch {
+              generatedUrl = null;
             }
           } else {
             const racers: Array<Promise<string>> = [
@@ -1911,10 +2093,13 @@ export default function App() {
               generatedUrl = null;
             }
           }
+          if (isCancelled()) return;
           if (generatedUrl) {
             await preloadImage(generatedUrl, 6000);
           }
         }
+
+        if (isCancelled()) return;
 
         if (generatedUrl) {
           recordTokenUsage(PHOTO_TOKEN_COST);
@@ -1948,6 +2133,7 @@ export default function App() {
         setMessages(fallbackHistory);
         syncSession(currentSessionId, fallbackHistory);
       } catch (_err: any) {
+        if (isCancelled()) return;
         const errHistory: Message[] = [
           ...newHistory,
           {
@@ -1960,9 +2146,11 @@ export default function App() {
         setMessages(errHistory);
         syncSession(currentSessionId, errHistory);
       } finally {
-        setIsThinking(false);
-        setPendingMode(null);
-        setThinkingLabel('Thinking...');
+        if (activeGenRunIdRef.current === runId) {
+          setIsThinking(false);
+          setPendingMode(null);
+          setThinkingLabel('Thinking...');
+        }
       }
       return;
     }
@@ -2223,11 +2411,13 @@ export default function App() {
               aspectRatio: selectedAspect,
               quality: selectedQuality,
             }),
-            signal: AbortSignal.timeout(30000),
+            signal: makeRequestSignal(reqController, 30000),
           });
+          if (isCancelled()) return;
 
           if (startRes.ok) {
             const startData = await startRes.json();
+            if (isCancelled()) return;
             if (startData?.videoUrl) {
               finalVideoUrl = startData.videoUrl;
               serverMastered = Boolean(startData?.mastered);
@@ -2235,11 +2425,14 @@ export default function App() {
               let activeJobId = startData?.jobId;
               let consecutiveServerErrors = 0;
               for (let pollIdx = 0; activeJobId && !finalVideoUrl && pollIdx < 70; pollIdx++) {
+                if (isCancelled()) return;
                 await new Promise((r) => setTimeout(r, 900));
+                if (isCancelled()) return;
                 try {
                   const pollRes = await fetch(`/api/generate-video/status/${activeJobId}`, {
-                    signal: AbortSignal.timeout(26000),
+                    signal: makeRequestSignal(reqController, 26000),
                   });
+                  if (isCancelled()) return;
                   if (!pollRes.ok) {
                     if (pollRes.status === 404 || pollRes.status === 504) break;
                     consecutiveServerErrors += 1;
@@ -2263,6 +2456,7 @@ export default function App() {
                     break;
                   }
                 } catch {
+                  if (isCancelled()) return;
                   consecutiveServerErrors += 1;
                   if (consecutiveServerErrors >= 2) break;
                 }
@@ -2270,8 +2464,11 @@ export default function App() {
             }
           }
         } catch {
+          if (isCancelled()) return;
           // Fall back cleanly to browser-edge parallel races below
         }
+
+        if (isCancelled()) return;
 
         // 2. Parallel browser-edge Wave 1 & Wave 2 races across verified Text-to-Video Spaces
         if (!finalVideoUrl) {
@@ -2527,6 +2724,8 @@ export default function App() {
           }
         }
 
+        if (isCancelled()) return;
+
         if (finalVideoUrl) {
           advanceVideoFloor(86);
           const conformedBlobUrl = await conformVideoToSettingsInBrowser(
@@ -2537,6 +2736,7 @@ export default function App() {
             serverMastered,
             (pct) => advanceVideoFloor(pct)
           );
+          if (isCancelled()) return;
           if (conformedBlobUrl) {
             videoBlobUrlsRef.current[finalVideoUrl] = conformedBlobUrl;
             setVideoBlobUrls((prev) => ({ ...prev, [finalVideoUrl!]: conformedBlobUrl }));
@@ -2544,11 +2744,13 @@ export default function App() {
             await preloadVideoInMemory(finalVideoUrl);
           }
 
+          if (isCancelled()) return;
           advanceVideoFloor(99);
           setVideoProgress((prev) => Math.max(prev, 99));
           videoProgressFloorRef.current = 100;
           setVideoProgress(100);
           await new Promise((r) => setTimeout(r, 180));
+          if (isCancelled()) return;
 
           recordTokenUsage(VIDEO_TOKEN_COST);
           const finalHistory: Message[] = [
@@ -2580,6 +2782,7 @@ export default function App() {
         setMessages(busyHistory);
         syncSession(currentSessionId, busyHistory);
       } catch (_vErr) {
+        if (isCancelled()) return;
         const busyHistory: Message[] = [
           ...newHistory,
           {
@@ -2590,12 +2793,14 @@ export default function App() {
         setMessages(busyHistory);
         syncSession(currentSessionId, busyHistory);
       } finally {
-        setIsThinking(false);
-        setPendingMode(null);
-        setVideoProgress(0);
-        videoProgressFloorRef.current = 0;
-        videoTickCountRef.current = 0;
-        setThinkingLabel('Thinking...');
+        if (activeGenRunIdRef.current === runId) {
+          setIsThinking(false);
+          setPendingMode(null);
+          setVideoProgress(0);
+          videoProgressFloorRef.current = 0;
+          videoTickCountRef.current = 0;
+          setThinkingLabel('Thinking...');
+        }
       }
       return;
     }
@@ -2643,19 +2848,25 @@ export default function App() {
         }
       }
 
+      const voiceHintText = resolvedVoiceText || currentVoice?.speechTranscript || '';
       if (currentVoice && currentVoice.base64Data) {
         payloadAttachments.push({
           name: 'voice-message.webm',
           mimeType: currentVoice.mimeType,
           data: currentVoice.base64Data,
-          ...(currentVoice.speechTranscript ? { transcriptHint: currentVoice.speechTranscript } : {}),
+          ...(voiceHintText ? { transcriptHint: voiceHintText } : {}),
         });
       }
 
       const messagesPayload = newHistory
-        .map((m) => ({
+        .map((m, idx) => ({
           role: m.role,
-          content: (m.content || m.voiceTranscript || '').trim(),
+          content: (
+            m.content ||
+            m.voiceTranscript ||
+            (idx === newHistory.length - 1 ? resolvedVoiceText : '') ||
+            ''
+          ).trim(),
         }))
         .filter((m, idx, arr) => m.content.length > 0 || idx === arr.length - 1)
         .slice(-8);
@@ -2669,14 +2880,16 @@ export default function App() {
           messages: messagesPayload,
           attachments: payloadAttachments,
         }),
-        signal: AbortSignal.timeout(75000),
+        signal: makeRequestSignal(reqController, 75000),
       });
+      if (isCancelled()) return;
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.error || `Server returned ${response.status}`);
       }
       const data: any = await response.json();
+      if (isCancelled()) return;
       const chatTokens =
         typeof data.tokensUsed === 'number' && data.tokensUsed > 0
           ? data.tokensUsed
@@ -2724,14 +2937,19 @@ export default function App() {
       setMessages(finalHistory);
       syncSession(currentSessionId, finalHistory);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || isCancelled()) {
+        return;
+      }
       console.error('AI Error:', err);
       const errorMessage = `**Request failed:** ${err.message || 'Unable to connect to AI service. Please check your network connection.'}`;
       const errHistory: Message[] = [...newHistory, { role: 'assistant', content: errorMessage }];
       setMessages(errHistory);
       syncSession(currentSessionId, errHistory);
     } finally {
-      setIsThinking(false);
-      setPendingMode(null);
+      if (activeGenRunIdRef.current === runId) {
+        setIsThinking(false);
+        setPendingMode(null);
+      }
     }
   };
 
@@ -2782,7 +3000,7 @@ export default function App() {
   // Clean unified placeholder text (mode selector removed)
   const getPlaceholderText = () => {
     if (isRecording) return 'Recording voice...';
-    if (recordedVoice) return 'Add an optional message or click Run to send voice...';
+    if (recordedVoice) return 'Add an optional message or tap the arrow to send voice...';
     return 'Ask anything, or request photos, videos, or files...';
   };
 
@@ -2826,14 +3044,11 @@ export default function App() {
                 onRenameSession={handleRenameSession}
                 onDeleteSession={handleDeleteSession}
                 onOpenSettings={() => {
-                  if (!currentUser) {
-                    setShowLoginModal(true);
-                    return;
-                  }
                   if (currentUser?.email) {
                     setNowTick(Date.now());
                     setTokenAllowance(loadOrCreateUserAllowance(currentUser.email));
                   }
+                  setProfileInitialSubView('settings');
                   setShowProfileModal(true);
                 }}
                 currentUser={currentUser}
@@ -2880,15 +3095,16 @@ export default function App() {
                     setNowTick(Date.now());
                     setTokenAllowance(loadOrCreateUserAllowance(currentUser.email));
                   }
+                  setProfileInitialSubView('main');
                   setShowProfileModal(true);
                 }}
                 className="h-8 pl-1 pr-2 rounded-full bg-[#323232] hover:bg-[#3e3e3e] border border-white/10 hover:border-white/20 flex items-center gap-1.5 shadow-sm cursor-pointer transition select-none"
                 title={`${currentUser.name} - View profile`}
                 aria-label="View profile"
               >
-                {currentUser.avatarUrl ? (
+                {currentUser.avatarUrl?.trim() ? (
                   <img
-                    src={currentUser.avatarUrl}
+                    src={currentUser.avatarUrl.trim()}
                     alt={currentUser.name}
                     referrerPolicy="no-referrer"
                     className="w-6 h-6 rounded-full object-cover border border-white/20"
@@ -2916,40 +3132,40 @@ export default function App() {
             setShowScrollDownBtn(distanceFromBottom > 120);
           }}
           className={`flex-1 min-h-0 w-full px-4 sm:px-6 lg:px-10 py-4 flex flex-col z-10 relative ${
-            messages.length === 0 && !isThinking
+            isLiveVoiceActive || (messages.length === 0 && !isThinking)
               ? 'overflow-hidden touch-none'
               : 'overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y'
           }`}
         >
-          {messages.length === 0 && !isThinking ? (
-            <motion.div
-              key={currentScope || 'guest'}
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-              className="flex-1 min-h-0 flex flex-col items-center justify-center text-center px-4 select-none my-auto relative w-full max-w-5xl mx-auto touch-none"
-              id="empty-state"
-            >
-              <div className="relative mb-5 flex items-center justify-center">
-                <div
-                  className="absolute w-24 h-24 rounded-full bg-gradient-to-tr from-sky-500/20 via-emerald-400/15 to-fuchsia-500/20 blur-xl ambient-aura pointer-events-none"
-                  aria-hidden="true"
-                />
-                <img
-                  src="/logo-icon.svg"
-                  alt="BloopX Emblem"
-                  className="w-12 h-12 sm:w-14 sm:h-14 object-contain relative z-10 ambient-float drop-shadow-lg"
-                />
-              </div>
-              <motion.h1
-                initial={{ opacity: 0, y: 10 }}
+          {isLiveVoiceActive ? null : messages.length === 0 && !isThinking ? (
+              <motion.div
+                key={currentScope || 'guest'}
+                initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.08, duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
-                className="text-3xl sm:text-5xl md:text-6xl font-semibold text-[#e3e3e3] tracking-tight leading-tight max-w-4xl drop-shadow-sm"
+                transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+                className="flex-1 min-h-0 flex flex-col items-center justify-center text-center px-4 select-none my-auto relative w-full max-w-5xl mx-auto touch-none"
+                id="empty-state"
               >
-                What would you like to explore today?
-              </motion.h1>
-            </motion.div>
+                <div className="relative mb-5 flex items-center justify-center">
+                  <div
+                    className="absolute w-24 h-24 rounded-full bg-gradient-to-tr from-sky-500/20 via-emerald-400/15 to-fuchsia-500/20 blur-xl ambient-aura pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <img
+                    src="/logo-icon.svg"
+                    alt="BloopX Emblem"
+                    className="w-12 h-12 sm:w-14 sm:h-14 object-contain relative z-10 ambient-float drop-shadow-lg"
+                  />
+                </div>
+                <motion.h1
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.08, duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+                  className="text-3xl sm:text-5xl md:text-6xl font-semibold text-[#e3e3e3] tracking-tight leading-tight max-w-4xl drop-shadow-sm"
+                >
+                  What would you like to explore today?
+                </motion.h1>
+              </motion.div>
           ) : (
             <div className="space-y-6 w-full max-w-4xl mx-auto flex-1 pb-2">
               <AnimatePresence initial={false}>
@@ -2981,12 +3197,17 @@ export default function App() {
                                 />
                               ) : (
                                 <div key={aIdx} className="relative rounded-xl overflow-hidden border border-white/10 bg-black/40">
-                                  {att.type === 'image' ? (
+                                  {att.type === 'image' && att.previewUrl?.trim() ? (
                                     <img 
-                                      src={att.previewUrl} 
+                                      src={att.previewUrl.trim()} 
                                       alt={att.name} 
                                       className="w-24 h-24 sm:w-28 sm:h-28 object-cover" 
                                     />
+                                  ) : att.type === 'image' ? (
+                                    <div className="w-24 h-24 sm:w-28 sm:h-28 flex flex-col items-center justify-center bg-[#202020] p-2 text-center">
+                                      <span className="material-symbols-outlined text-2xl text-sky-400 mb-1">image</span>
+                                      <span className="text-[10px] text-gray-300 truncate max-w-[88px]">{att.name}</span>
+                                    </div>
                                   ) : (
                                     <div className="w-40 h-28 flex flex-col items-center justify-center bg-[#202020] p-2 text-center">
                                       <span className="material-symbols-outlined text-3xl text-emerald-400 mb-1">videocam</span>
@@ -3028,28 +3249,44 @@ export default function App() {
                                   : 'aspect-video'
                               }`}
                             >
-                              <video
-                                src={videoBlobUrls[msg.generatedVideo.url] || msg.generatedVideo.url}
-                                controls
-                                muted
-                                playsInline
-                                autoPlay
-                                preload="auto"
-                                className="w-full h-full object-cover bg-black"
-                              />
+                              {(() => {
+                                const resolvedVideoSrc = (
+                                  videoBlobUrls[msg.generatedVideo!.url] ||
+                                  msg.generatedVideo!.url ||
+                                  ''
+                                ).trim();
+                                return resolvedVideoSrc ? (
+                                  <video
+                                    src={resolvedVideoSrc}
+                                    controls
+                                    muted
+                                    playsInline
+                                    autoPlay
+                                    preload="auto"
+                                    className="w-full h-full object-cover bg-black"
+                                  />
+                                ) : (
+                                  <div className="flex flex-col items-center justify-center gap-2 text-gray-400 p-6 text-center">
+                                    <span className="material-symbols-outlined text-3xl text-gray-500">videocam_off</span>
+                                    <span className="text-xs">Video preview unavailable from this saved session</span>
+                                  </div>
+                                );
+                              })()}
 
                               {/* Download Icon on Top-Right / Hover */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  downloadVideo(msg.generatedVideo!.url, `video-${idx + 1}.mp4`);
-                                }}
-                                className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/85 hover:bg-black text-white flex items-center justify-center shadow-lg transition-all duration-200 cursor-pointer z-20 outline-none opacity-0 group-hover:opacity-100 scale-95 group-hover:scale-100"
-                                title="Download video"
-                              >
-                                <span className="material-symbols-outlined text-[19px]">download</span>
-                              </button>
+                              {Boolean((videoBlobUrls[msg.generatedVideo.url] || msg.generatedVideo.url || '').trim()) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    downloadVideo(msg.generatedVideo!.url, `video-${idx + 1}.mp4`);
+                                  }}
+                                  className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/85 hover:bg-black text-white flex items-center justify-center shadow-lg transition-all duration-200 cursor-pointer z-20 outline-none opacity-0 group-hover:opacity-100 scale-95 group-hover:scale-100"
+                                  title="Download video"
+                                >
+                                  <span className="material-symbols-outlined text-[19px]">download</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         </motion.div>
@@ -3085,30 +3322,39 @@ export default function App() {
                                 setActivePhotoIdx((prev) => (prev === idx ? null : idx));
                               }}
                             >
-                              <img
-                                src={msg.generatedPhoto.url}
-                                alt={msg.generatedPhoto.prompt || 'Photo'}
-                                className="w-full h-full object-cover select-none pointer-events-none transition-transform duration-300 group-hover:scale-[1.015]"
-                                loading="eager"
-                                decoding="sync"
-                              />
+                              {msg.generatedPhoto.url?.trim() ? (
+                                <>
+                                  <img
+                                    src={msg.generatedPhoto.url.trim()}
+                                    alt={msg.generatedPhoto.prompt || 'Photo'}
+                                    className="w-full h-full object-cover select-none pointer-events-none transition-transform duration-300 group-hover:scale-[1.015]"
+                                    loading="eager"
+                                    decoding="sync"
+                                  />
 
-                              {/* Download Icon on Under-Right Side */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  downloadImage(msg.generatedPhoto!.url, `photo-${idx + 1}.jpg`);
-                                }}
-                                className={`absolute bottom-3 right-3 w-9 h-9 rounded-full bg-black/85 hover:bg-black text-white flex items-center justify-center shadow-lg transition-all duration-200 cursor-pointer z-20 outline-none ${
-                                  activePhotoIdx === idx
-                                    ? 'opacity-100 scale-100'
-                                    : 'opacity-0 group-hover:opacity-100 scale-95 group-hover:scale-100'
-                                }`}
-                                title="Download image"
-                              >
-                                <span className="material-symbols-outlined text-[19px]">download</span>
-                              </button>
+                                  {/* Download Icon on Under-Right Side */}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      downloadImage(msg.generatedPhoto!.url, `photo-${idx + 1}.jpg`);
+                                    }}
+                                    className={`absolute bottom-3 right-3 w-9 h-9 rounded-full bg-black/85 hover:bg-black text-white flex items-center justify-center shadow-lg transition-all duration-200 cursor-pointer z-20 outline-none ${
+                                      activePhotoIdx === idx
+                                        ? 'opacity-100 scale-100'
+                                        : 'opacity-0 group-hover:opacity-100 scale-95 group-hover:scale-100'
+                                    }`}
+                                    title="Download image"
+                                  >
+                                    <span className="material-symbols-outlined text-[19px]">download</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <div className="flex flex-col items-center justify-center gap-2 text-gray-400 p-6 text-center">
+                                  <span className="material-symbols-outlined text-3xl text-gray-500">image</span>
+                                  <span className="text-xs">Photo preview unavailable from this saved session</span>
+                                </div>
+                              )}
                             </div>
                           </div>
                         </motion.div>
@@ -3291,7 +3537,7 @@ export default function App() {
           type="file" 
           id="media-file-input" 
           ref={mediaFileInputRef}
-          accept="image/*,video/*" 
+          accept="image/*,video/*,audio/*" 
           multiple 
           className="hidden" 
           onChange={(e) => {
@@ -3303,7 +3549,7 @@ export default function App() {
           type="file" 
           id="doc-file-input" 
           ref={docFileInputRef}
-          accept="image/*,video/*" 
+          accept="image/*,video/*,audio/*" 
           multiple 
           className="hidden" 
           onChange={(e) => {
@@ -3368,7 +3614,7 @@ export default function App() {
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px] text-[#9e9e9e]">perm_media</span>
-                <span>Photos & Videos</span>
+                <span>Photos, Videos & Audio</span>
               </button>
               <button 
                 id="upload-doc-btn" 
@@ -3484,12 +3730,20 @@ export default function App() {
                       transition={{ duration: 0.16 }}
                       className="group relative flex items-center gap-2 bg-[#323232] border border-white/10 pl-1.5 pr-2.5 py-1.5 rounded-xl text-[12px] text-white shadow-sm"
                     >
-                      {item.type === 'image' ? (
+                      {item.type === 'image' && item.previewUrl?.trim() ? (
                         <img 
-                          src={item.previewUrl} 
+                          src={item.previewUrl.trim()} 
                           alt={item.name} 
                           className="w-7 h-7 object-cover rounded-lg border border-white/10 shrink-0" 
                         />
+                      ) : item.type === 'image' ? (
+                        <div className="w-7 h-7 bg-sky-500/20 text-sky-300 rounded-lg flex items-center justify-center shrink-0">
+                          <span className="material-symbols-outlined text-[16px]">image</span>
+                        </div>
+                      ) : item.type === 'audio' ? (
+                        <div className="w-7 h-7 bg-violet-500/20 text-violet-300 rounded-lg flex items-center justify-center shrink-0">
+                          <span className="material-symbols-outlined text-[16px]">graphic_eq</span>
+                        </div>
                       ) : (
                         <div className="w-7 h-7 bg-emerald-500/20 text-emerald-400 rounded-lg flex items-center justify-center shrink-0">
                           <span className="material-symbols-outlined text-[16px]">videocam</span>
@@ -3517,12 +3771,14 @@ export default function App() {
                 ref={textareaRef}
                 rows={1}
                 value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onFocus={() => {
-                  if (!currentUser) {
-                    setShowLoginModal(true);
+                onChange={(e) => {
+                  setInputText(e.target.value);
+                  if (isLiveVoiceActive && e.target.value.trim().length > 0) {
+                    setIsLiveVoiceActive(false);
                   }
                 }}
+                onFocus={() => setIsPromptFocused(true)}
+                onBlur={() => setIsPromptFocused(false)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -3533,7 +3789,7 @@ export default function App() {
                     if (hasContent && !isThinking) handleSend();
                   }
                 }}
-                placeholder={currentUser ? getPlaceholderText() : 'Please sign in to chat, generate photos, or make videos...'}
+                placeholder={getPlaceholderText()}
                 className="w-full bg-transparent text-white placeholder-[#7e7e7e] text-[15px] sm:text-[16px] outline-none mb-3 resize-none max-h-32 min-h-[36px] caret-white relative z-30 touch-pan-y"
               ></textarea>
 
@@ -3551,9 +3807,9 @@ export default function App() {
                       }
                       setShowUploadMenu((prev) => !prev);
                     }}
-                    className="w-8 h-8 rounded-full flex items-center justify-center neutral-btn shadow-sm cursor-pointer hover:bg-white/10 transition relative"
+                    className="w-9 h-9 rounded-full flex items-center justify-center neutral-btn shadow-sm cursor-pointer hover:bg-white/10 transition relative"
                   >
-                    <span className="material-symbols-outlined text-[18px]">add</span>
+                    <span className="material-symbols-outlined text-[19px]">add</span>
                   </motion.button>
                 </div>
 
@@ -3565,31 +3821,77 @@ export default function App() {
                     whileTap={{ scale: 0.9 }}
                     title={isRecording ? "Stop recording" : "Record voice"}
                     onClick={toggleMic}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center shadow-sm relative cursor-pointer transition ${
+                    className={`w-9 h-9 rounded-full flex items-center justify-center shadow-sm relative cursor-pointer transition ${
                       isRecording
                         ? 'bg-red-500 hover:bg-red-600 text-white shadow-md'
                         : 'neutral-btn hover:bg-white/10'
                     }`}
                   >
-                    <span id="mic-icon" className="material-symbols-outlined text-[18px]">
+                    <span id="mic-icon" className="material-symbols-outlined text-[19px]">
                       {isRecording ? 'stop' : 'mic'}
                     </span>
                   </motion.button>
                   
-                  {/* Send Button: ALWAYS shows "Run" per user instruction */}
-                  <motion.button 
-                    id="run-btn" 
-                    whileTap={hasContent && !isThinking ? { scale: 0.94 } : undefined}
-                    disabled={!hasContent || isThinking}
-                    onClick={() => handleSend()}
-                    className={
-                      hasContent && !isThinking
-                        ? "px-4 py-1.5 bg-white text-black text-[13px] font-semibold rounded-xl cursor-pointer hover:bg-gray-200 transition-all duration-150 flex items-center gap-1 shadow-sm"
-                        : "px-4 py-1.5 bg-[#1f1f1f] border border-white/10 text-[#6e6e6e] text-[13px] font-semibold rounded-xl cursor-not-allowed transition-all duration-150"
-                    }
-                  >
-                    <span>Run</span>
-                  </motion.button>
+                  {/* Dynamic Right Action Button: Stop (when AI thinking) -> Arrow Send (when prompt focused or has content) -> Live Voice Chat (when prompt unfocused & empty) */}
+                  {isThinking ? (
+                    <motion.button
+                      id="stop-btn"
+                      type="button"
+                      whileTap={{ scale: 0.92 }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handleStopGeneration}
+                      className="w-9 h-9 rounded-full bg-white text-black hover:bg-gray-200 transition-all duration-150 flex items-center justify-center shadow-sm cursor-pointer shrink-0"
+                      title="Stop generating"
+                      aria-label="Stop generating"
+                    >
+                      <span className="material-symbols-outlined text-[20px]">stop</span>
+                    </motion.button>
+                  ) : hasContent ? (
+                    <motion.button
+                      id="send-arrow-btn"
+                      type="button"
+                      whileTap={hasContent ? { scale: 0.92 } : undefined}
+                      onMouseDown={(e) => e.preventDefault()}
+                      disabled={!hasContent}
+                      onClick={() => handleSend()}
+                      className={
+                        hasContent
+                          ? "w-9 h-9 rounded-full bg-white text-black hover:bg-gray-200 transition-all duration-150 flex items-center justify-center shadow-sm cursor-pointer shrink-0"
+                          : "w-9 h-9 rounded-full bg-[#343438] border border-white/10 text-[#7c7c82] transition-all duration-150 flex items-center justify-center cursor-not-allowed shrink-0"
+                      }
+                      title="Send message"
+                      aria-label="Send message"
+                    >
+                      <span className="material-symbols-outlined text-[20px]">arrow_upward</span>
+                    </motion.button>
+                  ) : (
+                    <motion.button
+                      id="live-voice-btn"
+                      type="button"
+                      whileTap={{ scale: 0.92 }}
+                      onClick={() => {
+                        setShowUploadMenu(false);
+                        setIsLiveVoiceActive((prev) => !prev);
+                      }}
+                      className={
+                        isLiveVoiceActive
+                          ? "w-9 h-9 rounded-full bg-blue-600 text-white hover:bg-blue-700 transition-all duration-150 flex items-center justify-center shadow-md cursor-pointer shrink-0"
+                          : "w-9 h-9 rounded-full bg-white text-black hover:bg-gray-200 transition-all duration-150 flex items-center justify-center shadow-sm cursor-pointer shrink-0"
+                      }
+                      title={isLiveVoiceActive ? "Stop live voice" : "Speak live with AI"}
+                      aria-label={isLiveVoiceActive ? "Stop live voice" : "Speak live with AI"}
+                    >
+                      {isLiveVoiceActive ? (
+                        <span className="flex items-center gap-[2px] h-4">
+                          <span className="w-[2px] h-3 bg-white rounded-full animate-bounce [animation-delay:0ms]" />
+                          <span className="w-[2px] h-5 bg-white rounded-full animate-bounce [animation-delay:150ms]" />
+                          <span className="w-[2px] h-3.5 bg-white rounded-full animate-bounce [animation-delay:75ms]" />
+                        </span>
+                      ) : (
+                        <span className="material-symbols-outlined text-[20px]">graphic_eq</span>
+                      )}
+                    </motion.button>
+                  )}
                 </div>
               </div>
             </div>
@@ -3609,22 +3911,31 @@ export default function App() {
           />
         )}
 
-        {/* Profile Modal: Small panel with Usage & Settings */}
-        {currentUser && (
-          <ProfileModal
-            isOpen={showProfileModal}
-            onClose={() => setShowProfileModal(false)}
-            currentUser={currentUser}
-            tokenAllowance={effectiveAllowance}
-            nowTick={nowTick}
-            genSettings={genSettings}
-            onUpdateGenSettings={updateGenSettings}
-            onLogout={handleLogout}
-            formatTokenUsageValue={formatTokenUsageValue}
-            formatResetCountdown={formatResetCountdown}
-            dailyTokenLimit={DAILY_TOKEN_LIMIT}
-          />
-        )}
+        {/* Inline Live Voice Widget with dancing equalizer and live subtitles */}
+        <LiveVoiceWidget
+          isActive={isLiveVoiceActive}
+          onToggle={() => setIsLiveVoiceActive(false)}
+          genSettings={genSettings}
+          historyMessages={messages}
+          onAppendTurn={handleAppendLiveVoiceTurn}
+        />
+
+        {/* Profile & Settings Modal */}
+        <ProfileModal
+          isOpen={showProfileModal}
+          onClose={() => setShowProfileModal(false)}
+          currentUser={currentUser}
+          tokenAllowance={effectiveAllowance}
+          nowTick={nowTick}
+          genSettings={genSettings}
+          onUpdateGenSettings={updateGenSettings}
+          onLogout={handleLogout}
+          onOpenLogin={() => setShowLoginModal(true)}
+          initialSubView={profileInitialSubView}
+          formatTokenUsageValue={formatTokenUsageValue}
+          formatResetCountdown={formatResetCountdown}
+          dailyTokenLimit={DAILY_TOKEN_LIMIT}
+        />
 
       </div>
     </div>

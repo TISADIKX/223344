@@ -5,7 +5,7 @@ export interface AttachedMedia {
   file: File;
   name: string;
   mimeType: string;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'audio';
   previewUrl: string;
   base64Data: string;
   aspectRatio?: PhotoAspectRatio;
@@ -39,12 +39,26 @@ export type VideoQuality = '480p' | '720p' | '1080p';
 
 export type AspectRatio = PhotoAspectRatio;
 
+export type VoiceActorId =
+  | 'af_heart'
+  | 'af_bella'
+  | 'af_nova'
+  | 'am_adam'
+  | 'am_michael'
+  | 'bf_emma'
+  | 'bm_george';
+
 export interface GenerationSettings {
   photoQuality: PhotoQuality;
   photoAspectRatio: PhotoAspectRatio;
   videoDuration: VideoDuration;
   videoAspectRatio: VideoAspectRatio;
   videoQuality: VideoQuality;
+  voiceActor: VoiceActorId;
+  voiceVolume: number;
+  voiceRate: number;
+  voicePitch: number;
+  voiceAutoListen: boolean;
 }
 
 export interface GeneratedPhoto {

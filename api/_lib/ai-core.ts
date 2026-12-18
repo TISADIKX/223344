@@ -31,12 +31,18 @@ export const XKIRO_TEXT_MODELS = [
 export const XKIRO_PHOTO_MODELS = [
   'sensenova/sensenova-6.8-flash-lite',
 ];
+export const XKIRO_IMAGES_GENERATIONS_URL = 'https://api.xkiro.com/v1/images/generations';
+export const XKIRO_IMAGES_EDITS_URL = 'https://api.xkiro.com/v1/images/edits';
+export const XKIRO_IMAGE_GEN_MODELS = [
+  'sensenova/sensenova-u1.5-lite',
+];
 
 export const HF_CHAT_ROUTER_URL = 'https://router.huggingface.co/v1/chat/completions';
 export const HF_CHAT_MODELS = [
-  'meta-llama/Llama-3.3-70B-Instruct',
-  'Qwen/Qwen2.5-72B-Instruct',
-  'meta-llama/Llama-3.1-8B-Instruct',
+  'Qwen/Qwen3-235B-A22B-Instruct-2507:fastest',
+  'meta-llama/Llama-3.3-70B-Instruct:fastest',
+  'Qwen/Qwen3-30B-A3B-Instruct-2507:fastest',
+  'meta-llama/Llama-3.1-8B-Instruct:fastest',
 ];
 export const HF_VISION_MODELS = [
   'Qwen/Qwen3.8-Flash-Next',
@@ -50,16 +56,8 @@ export const HF_DEFAULT_CHAT_MODEL = HF_CHAT_MODELS[0];
 const xkiroUnavailableCache = new Map<string, number>();
 const geminiUnavailableCache = new Map<string, number>();
 let hfInferenceCreditsCooldownUntil = 0;
-let pollinationsImageCooldownUntil = 0;
-
-export function isPollinationsImageInCooldown(): boolean {
-  return Date.now() < pollinationsImageCooldownUntil;
-}
-
-export function markPollinationsImageCooldown(waitSeconds: number = 45): void {
-  const ms = Math.max(10_000, Math.min(60_000, waitSeconds * 1000));
-  pollinationsImageCooldownUntil = Date.now() + ms;
-}
+let hfPaidRouterCooldownUntil = 0;
+let hfZeroGpuCooldownUntil = 0;
 
 export function isHfInferenceInCooldown(): boolean {
   return Date.now() < hfInferenceCreditsCooldownUntil;
@@ -67,6 +65,22 @@ export function isHfInferenceInCooldown(): boolean {
 
 export function markHfInferenceCreditsExhausted(): void {
   hfInferenceCreditsCooldownUntil = Date.now() + 15 * 60 * 1000;
+}
+
+export function isHfPaidRouterInCooldown(): boolean {
+  return Date.now() < hfPaidRouterCooldownUntil;
+}
+
+export function markHfPaidRouterExhausted(): void {
+  hfPaidRouterCooldownUntil = Date.now() + 15 * 60 * 1000;
+}
+
+export function isHfZeroGpuInCooldown(): boolean {
+  return Date.now() < hfZeroGpuCooldownUntil;
+}
+
+export function markHfZeroGpuExhausted(): void {
+  hfZeroGpuCooldownUntil = Date.now() + 10 * 60 * 1000;
 }
 
 export function markXkiroModelCooldown(model: string, status: number): void {
@@ -115,6 +129,19 @@ export function extractTextFromChoiceContent(rawContent: any): string {
 // Transcription & Multi-Tier Chat
 // ============================================================================
 
+function sanitizeTranscriptResult(raw: string): string {
+  const cleaned = raw.replace(/^["'`]+|["'`]+$/g, '').trim();
+  if (!cleaned) return '';
+  if (
+    /^\[?(?:no[_\s-]*speech|inaudible|silence|music|sound|noise|blank[_\s-]*audio|empty)\]?$/i.test(cleaned) ||
+    /^\[?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d+)?\]?$/.test(cleaned) ||
+    !/[\p{L}\p{N}]/u.test(cleaned)
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
 export async function transcribeAudioWithGemini(
   audioData: string,
   mimeType?: string,
@@ -136,6 +163,8 @@ export async function transcribeAudioWithGemini(
         headers: {
           'User-Agent': 'aistudio-build',
         },
+        retryOptions: { attempts: 1 },
+        timeout: 8000,
       },
     });
     const standardAi = new GoogleGenAI({
@@ -144,59 +173,85 @@ export async function transcribeAudioWithGemini(
         headers: {
           'User-Agent': 'aistudio-build',
         },
+        retryOptions: { attempts: 1 },
+        timeout: 8000,
       },
     });
 
-    try {
-      const transcribeInteraction = await audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
-        input: [
-          {
-            type: 'audio',
-            data: cleanData,
-            mime_type: cleanMime,
-          },
-          {
-            type: 'text',
-            text: 'Transcribe the spoken words in this audio accurately into plain text without quotes or commentary. If there is no intelligible speech, output ONLY [NO_SPEECH].',
-          },
-        ],
-        store: false,
-      });
-      const raw = transcribeInteraction.output_text?.trim() || '';
-      const cleaned = raw.replace(/^["'`]+|["'`]+$/g, '').trim();
-      if (cleaned && !/^\[?no[_\s-]*speech\]?$|^empty$/i.test(cleaned)) {
-        return cleaned;
+    if (!isGeminiModelInCooldown('gemini-3.5-transcribe')) {
+      try {
+        const transcribeInteraction = await Promise.race([
+          audioAi.interactions.create({
+            model: 'gemini-3.5-transcribe',
+            input: [
+              {
+                type: 'audio',
+                data: cleanData,
+                mime_type: cleanMime,
+              },
+              {
+                type: 'text',
+                text: 'Transcribe the spoken words in this audio accurately into plain text without quotes or commentary. If there is no intelligible speech, output ONLY [NO_SPEECH].',
+              },
+            ],
+            store: false,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('transcribe_timeout')), 8000)
+          ),
+        ]);
+        const raw = transcribeInteraction.output_text?.trim() || '';
+        if (/^\[?no[_\s-]*speech\]?$/i.test(raw.trim())) {
+          return '';
+        }
+        const cleaned = sanitizeTranscriptResult(raw);
+        if (cleaned) return cleaned;
+      } catch (err: any) {
+        const msg = String(err?.message || err);
+        console.warn('Gemini transcribe warning:', msg.slice(0, 160));
+        if (/403|404|NOT_FOUND|429|rate limit|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+          geminiUnavailableCache.set('gemini-3.5-transcribe', Date.now() + 3 * 60 * 1000);
+        }
       }
-    } catch {
-      // Fall through to general Gemini models
     }
 
-    for (const model of ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']) {
+    for (const model of ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']) {
+      if (isGeminiModelInCooldown(model)) continue;
       try {
-        const interaction = await standardAi.interactions.create({
-          model,
-          input: [
-            {
-              type: 'audio',
-              data: cleanData,
-              mime_type: cleanMime,
-            },
-            {
-              type: 'text',
-              text: 'Transcribe the spoken words in this audio accurately into plain text without quotes or commentary. If there is no intelligible speech, output ONLY [NO_SPEECH].',
-            },
-          ],
-          store: false,
-        });
+        const interaction = await Promise.race([
+          standardAi.interactions.create({
+            model,
+            input: [
+              {
+                type: 'audio',
+                data: cleanData,
+                mime_type: cleanMime,
+              },
+              {
+                type: 'text',
+                text: 'Transcribe the spoken words in this audio accurately into plain text without quotes or commentary. If there is no intelligible speech (for example only music, tones, or noise), output ONLY [NO_SPEECH].',
+              },
+            ],
+            ...(model === 'gemini-4-hydrogen' ? { generation_config: { thinking_level: 'low' as const } } : {}),
+            store: false,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('transcribe_model_timeout')), 8000)
+          ),
+        ]);
 
         const raw = interaction.output_text?.trim() || '';
-        const cleaned = raw.replace(/^["'`]+|["'`]+$/g, '').trim();
-        if (cleaned && !/^\[?no[_\s-]*speech\]?$|^empty$/i.test(cleaned)) {
-          return cleaned;
+        if (/^\[?no[_\s-]*speech\]?$/i.test(raw.trim())) {
+          return '';
         }
-      } catch {
-        // Try next Gemini model
+        const cleaned = sanitizeTranscriptResult(raw);
+        if (cleaned) return cleaned;
+      } catch (err: any) {
+        const msg = String(err?.message || err);
+        console.warn(`Gemini audio fallback (${model}) warning:`, msg.slice(0, 160));
+        if (/403|404|NOT_FOUND|429|rate limit|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+          geminiUnavailableCache.set(model, Date.now() + 3 * 60 * 1000);
+        }
       }
     }
   }
@@ -216,10 +271,10 @@ export async function transcribeAudioWithGemini(
                 data: audioBlob,
                 provider: 'hf-inference',
               } as any,
-              { signal: AbortSignal.timeout(10000) }
+              { signal: AbortSignal.timeout(8000) }
             );
-            const text = typeof asrRes?.text === 'string' ? asrRes.text.trim() : '';
-            if (text) return text;
+            const cleaned = sanitizeTranscriptResult(typeof asrRes?.text === 'string' ? asrRes.text : '');
+            if (cleaned) return cleaned;
           } catch (err: any) {
             if (/401|402|403|payment|credit|balance/i.test(String(err?.message || err))) {
               if (!clientHfToken) markHfInferenceCreditsExhausted();
@@ -411,7 +466,7 @@ export async function callGeminiFallbackChat(
     httpOptions: {
       headers: { 'User-Agent': 'aistudio-build' },
       retryOptions: { attempts: 1 },
-      timeout: 22000,
+      timeout: 18000,
     },
   });
 
@@ -425,6 +480,7 @@ If the user asks you to make, create, build, generate, write, or export a downlo
 After :::END_FILE_ARTIFACT:::, briefly tell the user what was created and how to use it (referencing \`filename\` in backticks).`;
 
   const interactionInput: any[] = [];
+  let hasAudioOrVideo = false;
   for (const att of attachments) {
     if (!att?.data || typeof att?.mimeType !== 'string') continue;
     const cleanMime = att.mimeType.split(';')[0].trim();
@@ -433,8 +489,10 @@ After :::END_FILE_ARTIFACT:::, briefly tell the user what was created and how to
     if (cleanMime.startsWith('image/')) {
       interactionInput.push({ type: 'image', mime_type: cleanMime, data: cleanData });
     } else if (cleanMime.startsWith('video/')) {
+      hasAudioOrVideo = true;
       interactionInput.push({ type: 'video', mime_type: cleanMime, data: cleanData });
     } else if (cleanMime.startsWith('audio/')) {
+      hasAudioOrVideo = true;
       interactionInput.push({ type: 'audio', mime_type: cleanMime, data: cleanData });
     }
   }
@@ -444,20 +502,27 @@ After :::END_FILE_ARTIFACT:::, briefly tell the user what was created and how to
     text: `${transcriptLines.join('\n')}\nAssistant:`,
   });
 
-  for (const model of ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']) {
+  const modelOrder = hasAudioOrVideo
+    ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+    : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+
+  for (const model of modelOrder) {
     if (isGeminiModelInCooldown(model)) continue;
     try {
       const isGemini4 = model === 'gemini-4-hydrogen';
+      const callTimeoutMs = hasAudioOrVideo ? 12000 : 18000;
       const interaction = await Promise.race([
         ai.interactions.create({
           model,
           input: interactionInput,
           system_instruction: baseSystemInstruction,
-          ...(isGemini4 ? { generation_config: { thinking_level: 'medium' } } : {}),
+          ...(isGemini4
+            ? { generation_config: { thinking_level: hasAudioOrVideo ? 'low' : 'medium' } }
+            : {}),
           store: false,
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('gemini_timeout')), 22000)
+          setTimeout(() => reject(new Error('gemini_timeout')), callTimeoutMs)
         ),
       ]);
 
@@ -491,7 +556,7 @@ After :::END_FILE_ARTIFACT:::, briefly tell the user what was created and how to
     } catch (err: any) {
       const errMsg = String(err?.message || err);
       console.warn(`Gemini chat fallback (${model}) warning:`, errMsg.slice(0, 180));
-      if (/429|rate limit|RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
+      if (/403|404|NOT_FOUND|429|rate limit|RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
         geminiUnavailableCache.set(model, Date.now() + 2 * 60 * 1000);
       }
     }
@@ -658,46 +723,42 @@ export async function handleChatRequest(params: {
   const hasRawVideoOnly = rawVideoAttachments.length > 0 && !hasImageParts;
   const hasVisualMedia = hasImageParts || rawVideoAttachments.length > 0;
 
-  let voiceTranscript = '';
-  if (audioAtt) {
-    voiceTranscript = await transcribeAudioWithGemini(
-      audioAtt.data,
-      audioAtt.mimeType,
-      clientHfToken,
-      typeof audioAtt.transcriptHint === 'string' ? audioAtt.transcriptHint : undefined
-    );
-  }
+  const transcriptHint = typeof audioAtt?.transcriptHint === 'string' ? audioAtt.transcriptHint.trim() : '';
 
-  const normalizedMessages = messages
-    .map((m: any, idx: number) => {
-      let textContent = typeof m?.content === 'string' ? m.content.trim() : '';
-      if (idx === messages.length - 1 && m?.role === 'user' && voiceTranscript) {
-        textContent = textContent
-          ? `${textContent}\n\n[Voice message]: ${voiceTranscript}`
-          : voiceTranscript;
-      }
-      const role = m?.role === 'assistant' ? 'assistant' : 'user';
-      return { role, content: textContent };
-    })
-    .filter((m: any) => m.content.length > 0);
+  const buildChatPrompts = (transcript: string) => {
+    const normalized = messages
+      .map((m: any, idx: number) => {
+        let textContent = typeof m?.content === 'string' ? m.content.trim() : '';
+        if (idx === messages.length - 1 && m?.role === 'user' && transcript && !textContent.includes(transcript)) {
+          textContent = textContent
+            ? `${textContent}\n\n[Voice message]: ${transcript}`
+            : transcript;
+        }
+        const role = m?.role === 'assistant' ? 'assistant' : 'user';
+        return { role, content: textContent };
+      })
+      .filter((m: any) => m.content.length > 0);
 
-  const recentMessages =
-    normalizedMessages.length > 0
-      ? normalizedMessages.slice(-8)
-      : [
-          {
-            role: 'user',
-            content:
-              voiceTranscript ||
-              (hasVisualMedia
-                ? 'Please inspect and explain the uploaded photo or video in detail.'
-                : 'The user sent a voice audio clip. Listen carefully and respond directly to what they said.'),
-          },
-        ];
+    const recent =
+      normalized.length > 0
+        ? normalized.slice(-8)
+        : [
+            {
+              role: 'user',
+              content:
+                transcript ||
+                (hasVisualMedia
+                  ? 'Please inspect and explain the uploaded photo or video in detail.'
+                  : 'Listen carefully to all speech, music, tone, and sounds in this audio clip and describe or respond to it in detail.'),
+            },
+          ];
 
-  const systemPrompt = {
-    role: 'system',
-    content: `You are BloopX AI. Be concise, direct, helpful, and clear. Use clean formatting with backticks around filenames, paths, environment keys, and short CLI commands. When photos or video frames are attached, examine them carefully and describe or answer directly based on what is shown.
+    const sysPrompt = {
+      role: 'system',
+      content: `You are BloopX AI. Be concise, direct, helpful, and clear. 
+CRITICAL IDENTITY & LANGUAGE RULES:
+- You are BloopX AI. If asked who you are or what model/system you are built on, NEVER mention Sensenova, Sensenova 6.8, or any underlying model provider. Always state firmly and clearly: "I am BloopX AI."
+- Always reply in English by default, even if the user says hello or greets you in Chinese, Spanish, French, or another language, unless the user explicitly asks you to speak or translate into another language.
 
 REAL THINKING PROCESS:
 Before writing your response, briefly share your genuine internal reasoning for this specific question (2-4 concise sentences explaining what the user is asking, key facts/trade-offs you are considering, and how you will structure the reply) inside <thought>...</thought> tags. Never use generic boilerplate phrases. Put your complete final answer outside the <thought> tags.
@@ -717,39 +778,43 @@ Whenever the user asks you to make, create, build, generate, write, or export a 
      :::END_FILE_ARTIFACT:::
 4. After :::END_FILE_ARTIFACT:::, write a concise 1-2 sentence summary mentioning the generated filename in backticks (for example \`project-bundle.zip\`).
 Only emit :::FILE_ARTIFACT::: when the user asks to create/make/build/export file(s). For regular Q&A, explanations, or coding advice, reply normally with clean markdown and standard code blocks.`,
+    };
+
+    const oaiMsgs = [
+      sysPrompt,
+      ...recent.map((m: any, idx: number) => {
+        if (idx === recent.length - 1 && hasImageParts) {
+          const parts: any[] = [];
+          const hasVideoFrames = imageLikeAttachments.some((att: any) => att.kind === 'video-frame');
+          const baseText = m.content || '';
+          const annotatedText = hasVideoFrames
+            ? `${baseText}\n\n[Note: The attached images below are chronological keyframes captured from the user's uploaded video. Analyze them as scenes from that video.]`.trim()
+            : baseText;
+          if (annotatedText) {
+            parts.push({ type: 'text', text: annotatedText });
+          }
+          for (const att of imageLikeAttachments) {
+            const cleanMime = att.mimeType.split(';')[0].trim() || 'image/jpeg';
+            const cleanData = String(att.data).includes(',') ? String(att.data).split(',')[1] : String(att.data);
+            parts.push({
+              type: 'image_url',
+              image_url: { url: `data:${cleanMime};base64,${cleanData}` },
+            });
+          }
+          return { role: m.role, content: parts.length > 0 ? parts : m.content || '' };
+        }
+        return { role: m.role, content: m.content || '' };
+      }),
+    ];
+
+    return { recent, oaiMsgs, plainMsgs: [sysPrompt, ...recent] };
   };
 
-  const openAiMessages = [
-    systemPrompt,
-    ...recentMessages.map((m: any, idx: number) => {
-      if (idx === recentMessages.length - 1 && hasImageParts) {
-        const parts: any[] = [];
-        const hasVideoFrames = imageLikeAttachments.some((att: any) => att.kind === 'video-frame');
-        const baseText = m.content || '';
-        const annotatedText = hasVideoFrames
-          ? `${baseText}\n\n[Note: The attached images below are chronological keyframes captured from the user's uploaded video. Analyze them as scenes from that video.]`.trim()
-          : baseText;
-        if (annotatedText) {
-          parts.push({ type: 'text', text: annotatedText });
-        }
-        for (const att of imageLikeAttachments) {
-          const cleanMime = att.mimeType.split(';')[0].trim() || 'image/jpeg';
-          const cleanData = String(att.data).includes(',') ? String(att.data).split(',')[1] : String(att.data);
-          parts.push({
-            type: 'image_url',
-            image_url: { url: `data:${cleanMime};base64,${cleanData}` },
-          });
-        }
-        return { role: m.role, content: parts.length > 0 ? parts : m.content || '' };
-      }
-      return { role: m.role, content: m.content || '' };
-    }),
-  ];
+  let voiceTranscript = transcriptHint;
+  let { recent: recentMessages, oaiMsgs: openAiMessages, plainMsgs: plainMessages } = buildChatPrompts(voiceTranscript);
 
-  const plainMessages = [systemPrompt, ...recentMessages];
-
-  // If raw audio wasn't transcribed or raw video was sent without image frames, let Gemini natively inspect the audio/video first
-  if ((audioAtt && !voiceTranscript) || hasRawVideoOnly) {
+  // Route audio attachments (speech, music, sound effects) and raw video directly to Gemini multimodal first so it natively hears/sees the media immediately
+  if (audioAtt || hasRawVideoOnly) {
     const geminiDirect = await callGeminiFallbackChat(recentMessages, safeAttachments);
     if (geminiDirect) {
       return {
@@ -762,6 +827,20 @@ Only emit :::FILE_ARTIFACT::: when the user asks to create/make/build/export fil
           provider: `Gemini (${geminiDirect.modelUsed})`,
         },
       };
+    }
+    if (audioAtt && !voiceTranscript) {
+      voiceTranscript = await transcribeAudioWithGemini(
+        audioAtt.data,
+        audioAtt.mimeType,
+        clientHfToken,
+        transcriptHint || undefined
+      );
+      if (voiceTranscript) {
+        const rebuilt = buildChatPrompts(voiceTranscript);
+        recentMessages = rebuilt.recent;
+        openAiMessages = rebuilt.oaiMsgs;
+        plainMessages = rebuilt.plainMsgs;
+      }
     }
   }
 
@@ -783,22 +862,24 @@ Only emit :::FILE_ARTIFACT::: when the user asks to create/make/build/export fil
   }
 
   // Tier 2: Gemini Multimodal Interactions API (fast, reliable fallback when Xkiro is unavailable)
-  const geminiResult = await callGeminiFallbackChat(recentMessages, safeAttachments);
-  if (geminiResult) {
-    return {
-      status: 200,
-      body: {
-        content: geminiResult.content,
-        ...(geminiResult.thought ? { thought: geminiResult.thought } : {}),
-        voiceTranscript: voiceTranscript || undefined,
-        tokensUsed: geminiResult.tokensUsed,
-        provider: `Gemini (${geminiResult.modelUsed})`,
-      },
-    };
+  if (!(audioAtt || hasRawVideoOnly)) {
+    const geminiResult = await callGeminiFallbackChat(recentMessages, safeAttachments);
+    if (geminiResult) {
+      return {
+        status: 200,
+        body: {
+          content: geminiResult.content,
+          ...(geminiResult.thought ? { thought: geminiResult.thought } : {}),
+          voiceTranscript: voiceTranscript || undefined,
+          tokensUsed: geminiResult.tokensUsed,
+          provider: `Gemini (${geminiResult.modelUsed})`,
+        },
+      };
+    }
   }
 
   // Tier 3: Hugging Face Router (skipped automatically when inference credits are in cooldown)
-  if (!hasRawVideoOnly) {
+  if (!hasRawVideoOnly && !(audioAtt && !voiceTranscript)) {
     const hfResult = await callHuggingFaceChat(openAiMessages, clientHfToken, hasImageParts);
     if (hfResult) {
       return {
@@ -832,7 +913,7 @@ Only emit :::FILE_ARTIFACT::: when the user asks to create/make/build/export fil
   }
 
   const hint = audioAtt && !voiceTranscript
-    ? 'Could not hear any speech in that voice recording. Please speak clearly and try again.'
+    ? 'Could not analyze that audio clip right now. Please try again in a moment.'
     : hasVisualMedia
     ? 'Vision analysis servers are temporarily busy. Please try again in a moment.'
     : !getXkiroApiKey()
@@ -1175,50 +1256,73 @@ export const REAL_CAMERA_STYLE_SUFFIX =
 export async function generateGradioFluxPhotoBuffer(
   spaceBaseUrl: string,
   dataPayload: any[],
-  timeoutMs: number = 12000,
+  timeoutMs: number = 14000,
   endpointPath: string = '/infer',
   clientToken?: string
 ): Promise<Buffer | null> {
+  if (!clientToken && isHfZeroGpuInCooldown()) {
+    return null;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const token = clientToken || getHfAccessToken();
-  const activeHeaders: Record<string, string> = token
-    ? { Authorization: `Bearer ${token}` }
-    : {};
+  const headerOptions: Array<Record<string, string>> = token
+    ? [{ Authorization: `Bearer ${token}`, 'X-HF-Token': token }, {}]
+    : [{}];
 
   try {
-    const postRes = await fetch(`${spaceBaseUrl}/gradio_api/call${endpointPath}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...activeHeaders },
-      body: JSON.stringify({ data: dataPayload }),
-      signal: controller.signal,
-    });
-    if (!postRes.ok) return null;
+    for (let hIdx = 0; hIdx < headerOptions.length; hIdx++) {
+      const activeHeaders = headerOptions[hIdx];
+      const postRes = await fetch(`${spaceBaseUrl}/gradio_api/call${endpointPath}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...activeHeaders },
+        body: JSON.stringify({ data: dataPayload }),
+        signal: controller.signal,
+      });
+      if (!postRes.ok) {
+        if ((postRes.status === 401 || postRes.status === 403) && hIdx === 0 && headerOptions.length > 1) {
+          continue;
+        }
+        return null;
+      }
 
-    const postData: any = await postRes.json();
-    const eventId = postData?.event_id;
-    if (!eventId) return null;
+      const postData: any = await postRes.json();
+      const eventId = postData?.event_id;
+      if (!eventId) return null;
 
-    const sseRes = await fetch(`${spaceBaseUrl}/gradio_api/call${endpointPath}/${eventId}`, {
-      headers: activeHeaders,
-      signal: controller.signal,
-    });
-    if (!sseRes.ok) return null;
+      const sseRes = await fetch(`${spaceBaseUrl}/gradio_api/call${endpointPath}/${eventId}`, {
+        headers: activeHeaders,
+        signal: controller.signal,
+      });
+      if (!sseRes.ok) return null;
 
-    const streamText = await sseRes.text();
-    if (streamText.includes('event: error')) return null;
+      const streamText = await sseRes.text();
+      if (streamText.includes('event: error')) {
+        const isZeroGpuQuota = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(streamText);
+        if (isZeroGpuQuota && !clientToken) {
+          markHfZeroGpuExhausted();
+        }
+        if (hIdx === 0 && headerOptions.length > 1 && /token|auth|unauthorized/i.test(streamText) && !isZeroGpuQuota) {
+          continue;
+        }
+        return null;
+      }
 
-    const match = streamText.match(/"url":\s*"([^"]+)"/);
-    if (!match || !match[1] || match[1].includes('Error:')) return null;
+      const match = streamText.match(/"url":\s*"([^"]+)"/);
+      if (!match || !match[1] || match[1].includes('Error:')) return null;
 
-    const imgUrl = match[1].startsWith('http')
-      ? match[1]
-      : `${spaceBaseUrl}/gradio_api/file=${match[1]}`;
-    const imgFetch = await fetch(imgUrl, { headers: activeHeaders, signal: controller.signal });
-    if (!imgFetch.ok) return null;
+      const imgUrl = match[1].startsWith('http')
+        ? match[1]
+        : `${spaceBaseUrl}/gradio_api/file=${match[1]}`;
+      const imgFetch = await fetch(imgUrl, { headers: activeHeaders, signal: controller.signal });
+      if (!imgFetch.ok) return null;
 
-    const buffer = Buffer.from(await imgFetch.arrayBuffer());
-    return buffer.length >= 5000 ? buffer : null;
+      const buffer = Buffer.from(await imgFetch.arrayBuffer());
+      if (buffer.length >= 5000) return buffer;
+      return null;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -1226,108 +1330,85 @@ export async function generateGradioFluxPhotoBuffer(
   }
 }
 
-export async function generatePollinationsPhotoBuffer(
-  promptText: string,
-  width: number,
-  height: number,
-  seed: number
-): Promise<Buffer | null> {
-  if (isPollinationsImageInCooldown()) return null;
-
-  const safeW = Math.min(1280, Math.max(512, Math.round(width / 16) * 16));
-  const safeH = Math.min(1280, Math.max(512, Math.round(height / 16) * 16));
-  const shortPrompt = promptText.slice(0, 480);
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const model = attempt === 0 ? 'flux' : 'turbo';
-    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-      shortPrompt
-    )}?width=${safeW}&height=${safeH}&model=${model}&nologo=true&seed=${seed + attempt}`;
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(13000) });
-      if (res.status === 402 || res.status === 429) {
-        const retryHdr = Number(res.headers.get('retry-after'));
-        let waitSec = Number.isFinite(retryHdr) && retryHdr > 0 ? retryHdr : 45;
-        try {
-          const bodyTxt = await res.text();
-          const m = bodyTxt.match(/retry\s+after\s+(\d+)s/i);
-          if (m?.[1]) waitSec = Math.max(10, Number(m[1]));
-        } catch {}
-        markPollinationsImageCooldown(waitSec);
-        return null;
-      }
-      if (res.status >= 500) {
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 1400));
-          continue;
-        }
-        return null;
-      }
-      if (!res.ok) return null;
-      const cType = (res.headers.get('content-type') || '').toLowerCase();
-      if (!cType.startsWith('image/')) return null;
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length >= 5000) return buf;
-    } catch {
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 800));
-        continue;
-      }
-    }
-  }
-  return null;
-}
-
 export async function generateHuggingFaceInferencePhoto(
   promptText: string,
   width: number,
   height: number,
   clientToken?: string
-): Promise<Buffer | null> {
+): Promise<{ buffer: Buffer; provider: string } | null> {
   const token = clientToken || getHfAccessToken();
   if (!token) return null;
-  if (!clientToken && isHfInferenceInCooldown()) return null;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
   };
 
-  const endpoints = [
-    {
-      name: 'fal-flux-schnell',
-      url: 'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell',
-      body: {
-        prompt: promptText,
-        image_size: { width: Math.min(width, 1024), height: Math.min(height, 1024) },
-        num_inference_steps: 4,
-      },
-    },
-    {
-      name: 'wavespeed-flux-schnell',
-      url: 'https://router.huggingface.co/wavespeed/wavespeed-ai/flux-schnell',
-      body: {
-        prompt: promptText,
-        size: `${Math.min(width, 1024)}*${Math.min(height, 1024)}`,
-      },
-    },
-    {
-      name: 'fal-qwen-image',
-      url: 'https://router.huggingface.co/fal-ai/fal-ai/qwen-image',
-      body: {
-        prompt: promptText,
-        image_size: { width: Math.min(width, 1024), height: Math.min(height, 1024) },
-      },
-    },
-    {
-      name: 'fal-fast-sdxl',
-      url: 'https://router.huggingface.co/fal-ai/fal-ai/fast-sdxl',
-      body: {
-        prompt: promptText,
-        image_size: { width: Math.min(width, 1024), height: Math.min(height, 1024) },
-      },
-    },
-  ];
+  const freeHfInferenceEndpoints =
+    clientToken || !isHfInferenceInCooldown()
+      ? [
+          {
+            name: 'hf-inference-flux-schnell',
+            providerLabel: 'HuggingFace-FLUX.1-schnell',
+            isPaidProvider: false,
+            url: 'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+            body: {
+              inputs: promptText,
+              parameters: {
+                width: Math.min(width, 1024),
+                height: Math.min(height, 1024),
+                num_inference_steps: 4,
+              },
+            },
+          },
+          {
+            name: 'hf-inference-sd35-turbo',
+            providerLabel: 'HuggingFace-SD3.5-Turbo',
+            isPaidProvider: false,
+            url: 'https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-3.5-large-turbo',
+            body: {
+              inputs: promptText,
+              parameters: {
+                width: Math.min(width, 1024),
+                height: Math.min(height, 1024),
+              },
+            },
+          },
+          {
+            name: 'hf-inference-sdxl',
+            providerLabel: 'HuggingFace-SDXL',
+            isPaidProvider: false,
+            url: 'https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0',
+            body: {
+              inputs: promptText,
+              parameters: {
+                width: Math.min(width, 1024),
+                height: Math.min(height, 1024),
+              },
+            },
+          },
+        ]
+      : [];
+
+  const paidRouterEndpoints =
+    clientToken || !isHfPaidRouterInCooldown()
+      ? [
+          {
+            name: 'fal-flux-schnell',
+            providerLabel: 'HuggingFace-FLUX.1-schnell',
+            isPaidProvider: true,
+            url: 'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell',
+            body: {
+              prompt: promptText,
+              image_size: { width: Math.min(width, 1024), height: Math.min(height, 1024) },
+              num_inference_steps: 4,
+            },
+          },
+        ]
+      : [];
+
+  const endpoints = [...freeHfInferenceEndpoints, ...paidRouterEndpoints];
+  if (endpoints.length === 0) return null;
 
   try {
     return await Promise.any(
@@ -1336,31 +1417,32 @@ export async function generateHuggingFaceInferencePhoto(
           method: 'POST',
           headers,
           body: JSON.stringify(ep.body),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(6000),
         });
         if (!res.ok) {
           if ((res.status === 401 || res.status === 402 || res.status === 403) && !clientToken) {
-            markHfInferenceCreditsExhausted();
+            if (ep.isPaidProvider) markHfPaidRouterExhausted();
+            else markHfInferenceCreditsExhausted();
           }
           throw new Error(`${ep.name}_${res.status}`);
         }
         const cType = res.headers.get('content-type') || '';
         if (cType.startsWith('image/') || cType.includes('octet-stream')) {
           const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length > 5000) return buf;
+          if (buf.length > 5000) return { buffer: buf, provider: ep.providerLabel };
           throw new Error(`${ep.name}_small`);
         }
         const json: any = await res.json();
         const imgUrl = json?.images?.[0]?.url || json?.data?.[0]?.url || json?.image?.url || json?.url;
         const b64 = json?.images?.[0]?.b64_json || json?.data?.[0]?.b64_json;
         if (typeof b64 === 'string' && b64.length > 5000) {
-          return Buffer.from(b64, 'base64');
+          return { buffer: Buffer.from(b64, 'base64'), provider: ep.providerLabel };
         }
         if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
           const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(10000) });
           if (imgRes.ok) {
             const buf = Buffer.from(await imgRes.arrayBuffer());
-            if (buf.length > 5000) return buf;
+            if (buf.length > 5000) return { buffer: buf, provider: ep.providerLabel };
           }
         }
         throw new Error(`${ep.name}_no_img`);
@@ -1580,6 +1662,198 @@ export async function submitAiHordePhotoJob(
   }
 }
 
+export function getXkiroImageSize(aspectRatio: PhotoAspectOption): string {
+  switch (aspectRatio) {
+    case '16:9':
+      return '1792x1024';
+    case '9:16':
+      return '1024x1792';
+    case '4:3':
+      return '1536x1024';
+    case '3:4':
+      return '1024x1536';
+    default:
+      return '1024x1024';
+  }
+}
+
+async function resolveXkiroImagePayloadToBuffer(payload: any): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const candidates: any[] = [];
+  if (Array.isArray(payload?.data)) candidates.push(...payload.data);
+  if (Array.isArray(payload?.images)) candidates.push(...payload.images);
+  if (Array.isArray(payload?.data?.[0]?.data)) candidates.push(...payload.data[0].data);
+  candidates.push(payload?.output, payload?.result, payload);
+
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const b64 = item.b64_json || item.base64;
+    if (typeof b64 === 'string' && b64.length > 2000) {
+      const raw = b64.includes(',') ? b64.split(',')[1] : b64;
+      const buf = Buffer.from(raw, 'base64');
+      if (buf.length > 4000) {
+        return { buffer: buf, mimeType: detectImageMimeType(buf, 'image/png') };
+      }
+    }
+    const url = item.url || item.image_url;
+    if (typeof url === 'string' && url.startsWith('http')) {
+      const imgRes = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      if (imgRes.ok) {
+        const buf = Buffer.from(await imgRes.arrayBuffer());
+        if (buf.length > 4000) {
+          return { buffer: buf, mimeType: detectImageMimeType(buf, 'image/png') };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function pollXkiroImageJob(
+  xkiroKey: string,
+  jobId: string,
+  maxWaitMs: number
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 750));
+    try {
+      const pollRes = await fetch(`${XKIRO_IMAGES_GENERATIONS_URL}/${encodeURIComponent(jobId)}`, {
+        headers: { Authorization: `Bearer ${xkiroKey}` },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!pollRes.ok) {
+        if (pollRes.status === 404 || pollRes.status === 401 || pollRes.status === 403) return null;
+        continue;
+      }
+      const pollJson: any = await pollRes.json();
+      const status = String(pollJson?.status || '').toLowerCase();
+      if (status === 'failed' || status === 'error' || status === 'canceled' || status === 'cancelled') {
+        return null;
+      }
+      const direct = await resolveXkiroImagePayloadToBuffer(pollJson);
+      if (direct) return direct;
+      if (status === 'succeeded' || status === 'completed') return null;
+    } catch {
+      // Retry within deadline
+    }
+  }
+  return null;
+}
+
+export async function generateXkiroImagePhoto(
+  fullPrompt: string,
+  aspectRatio: PhotoAspectOption,
+  maxWaitMs: number = 32000
+): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
+  const xkiroKey = getXkiroApiKey();
+  if (!xkiroKey) return null;
+  const size = getXkiroImageSize(aspectRatio);
+
+  for (const model of XKIRO_IMAGE_GEN_MODELS) {
+    if (isXkiroModelInCooldown(model)) continue;
+    try {
+      const createRes = await fetch(XKIRO_IMAGES_GENERATIONS_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${xkiroKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          prompt: fullPrompt.slice(0, 1800),
+          size,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (!createRes.ok) {
+        if (createRes.status === 401) return null;
+        if (createRes.status === 402 || createRes.status === 403 || createRes.status === 404) {
+          xkiroUnavailableCache.set(model, Date.now() + 10 * 60 * 1000);
+          continue;
+        }
+        markXkiroModelCooldown(model, createRes.status);
+        continue;
+      }
+
+      const createJson: any = await createRes.json();
+      const immediate = await resolveXkiroImagePayloadToBuffer(createJson);
+      if (immediate) {
+        return {
+          ...immediate,
+          provider: model.includes('sensenova') ? 'Xkiro-SenseNova-U1.5' : 'Xkiro-Image',
+        };
+      }
+
+      const jobId = typeof createJson?.id === 'string' ? createJson.id.trim() : '';
+      if (jobId) {
+        const polled = await pollXkiroImageJob(xkiroKey, jobId, maxWaitMs);
+        if (polled) {
+          return {
+            ...polled,
+            provider: model.includes('sensenova') ? 'Xkiro-SenseNova-U1.5' : 'Xkiro-Image',
+          };
+        }
+      }
+    } catch {
+      // Try next model
+    }
+  }
+  return null;
+}
+
+export async function generateXkiroImageEdit(
+  sourceBuffer: Buffer,
+  sourceMime: string,
+  editInstruction: string,
+  aspectRatio: PhotoAspectOption,
+  maxWaitMs: number = 18000
+): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
+  const xkiroKey = getXkiroApiKey();
+  if (!xkiroKey) return null;
+  const editModel = 'openai/gpt-image-2.5';
+  if (isXkiroModelInCooldown(editModel)) return null;
+
+  try {
+    const ext = sourceMime.includes('png') ? 'png' : sourceMime.includes('webp') ? 'webp' : 'jpg';
+    const form = new FormData();
+    form.append('model', editModel);
+    form.append('prompt', editInstruction.slice(0, 1800));
+    form.append('size', getXkiroImageSize(aspectRatio));
+    form.append('n', '1');
+    form.append('image', new Blob([new Uint8Array(sourceBuffer)], { type: sourceMime || 'image/jpeg' }), `photo.${ext}`);
+
+    const res = await fetch(XKIRO_IMAGES_EDITS_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${xkiroKey}` },
+      body: form,
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 404) {
+        xkiroUnavailableCache.set(editModel, Date.now() + 10 * 60 * 1000);
+      }
+      return null;
+    }
+
+    const json: any = await res.json();
+    const immediate = await resolveXkiroImagePayloadToBuffer(json);
+    if (immediate) {
+      return { ...immediate, provider: 'Xkiro-Image-Edit' };
+    }
+    const jobId = typeof json?.id === 'string' ? json.id.trim() : '';
+    if (jobId) {
+      const polled = await pollXkiroImageJob(xkiroKey, jobId, maxWaitMs);
+      if (polled) {
+        return { ...polled, provider: 'Xkiro-Image-Edit' };
+      }
+    }
+  } catch {
+    // Fall through cleanly
+  }
+  return null;
+}
+
 export async function generateReliablePhoto(
   compiledScenePrompt: string,
   aspectRatio: PhotoAspectOption,
@@ -1600,8 +1874,6 @@ export async function generateReliablePhoto(
   const hasXkiro = Boolean(getXkiroApiKey());
   const isServerlessFast = !hooks?.enhancePhoto;
   const zImageRes = getZImageResolutionLabel(aspectRatio);
-  const pollW = quality === 'standard' ? Math.round(fluxWidth * 0.75) : fluxWidth;
-  const pollH = quality === 'standard' ? Math.round(fluxHeight * 0.75) : fluxHeight;
 
   const finalize = async (buf: Buffer, fallbackMime: string, provider: string) => {
     const detected = detectImageMimeType(buf, fallbackMime);
@@ -1612,29 +1884,21 @@ export async function generateReliablePhoto(
     return { buffer: buf, mimeType: detected, provider };
   };
 
-  // Race Pollinations FLUX + HF Inference + FLUX.1-schnell + Z-Image-Turbo + SDXL-Flash cleanly within timeout
+  // Race Hugging Face Inference Router + Hugging Face Gradio Spaces (FLUX.1-schnell, Z-Image-Turbo, SD 3.5 Turbo, SDXL)
   try {
     const fastWinner = await Promise.any([
-      generatePollinationsPhotoBuffer(fullPrompt, pollW, pollH, seed).then((buf) => {
-        if (!buf) throw new Error('pollinations-empty');
+      generateHuggingFaceInferencePhoto(fullPrompt, fluxWidth, fluxHeight, clientToken).then((res) => {
+        if (!res) throw new Error('hf-inference-empty');
         return {
-          buf,
+          buf: res.buffer,
           mime: 'image/jpeg',
-          provider: hasXkiro ? 'Xkiro-SenseNova-FLUX' : 'Pollinations-FLUX',
-        };
-      }),
-      generateHuggingFaceInferencePhoto(fullPrompt, fluxWidth, fluxHeight, clientToken).then((buf) => {
-        if (!buf) throw new Error('hf-inference-empty');
-        return {
-          buf,
-          mime: 'image/jpeg',
-          provider: hasXkiro ? 'Xkiro-SenseNova-FLUX' : 'HuggingFace-FLUX.1-schnell',
+          provider: res.provider,
         };
       }),
       generateGradioFluxPhotoBuffer(
         'https://black-forest-labs-flux-1-schnell.hf.space',
         [fullPrompt, seed, true, fluxWidth, fluxHeight, fluxSteps],
-        isServerlessFast ? 6000 : 12000,
+        5500,
         '/infer',
         clientToken
       ).then((buf) => {
@@ -1642,13 +1906,13 @@ export async function generateReliablePhoto(
         return {
           buf,
           mime: 'image/webp',
-          provider: hasXkiro ? 'Xkiro-SenseNova-FLUX' : 'FLUX.1-schnell',
+          provider: 'HuggingFace-FLUX.1-schnell',
         };
       }),
       generateGradioFluxPhotoBuffer(
         'https://tongyi-mai-z-image-turbo.hf.space',
         [fullPrompt, zImageRes, seed, 8, 3, true, []],
-        isServerlessFast ? 6000 : 11000,
+        5500,
         '/generate',
         clientToken
       ).then((buf) => {
@@ -1656,13 +1920,13 @@ export async function generateReliablePhoto(
         return {
           buf,
           mime: 'image/webp',
-          provider: hasXkiro ? 'Xkiro-SenseNova-ZImage' : 'Z-Image-Turbo',
+          provider: 'HuggingFace-Z-Image-Turbo',
         };
       }),
       generateGradioFluxPhotoBuffer(
         'https://mrfakename-z-image-turbo.hf.space',
         [fullPrompt, fluxHeight, fluxWidth, 9, seed, true],
-        isServerlessFast ? 6000 : 11000,
+        5500,
         '/generate_image',
         clientToken
       ).then((buf) => {
@@ -1670,13 +1934,83 @@ export async function generateReliablePhoto(
         return {
           buf,
           mime: 'image/webp',
-          provider: hasXkiro ? 'Xkiro-SenseNova-ZImage' : 'Z-Image-Turbo',
+          provider: 'HuggingFace-Z-Image-Turbo',
+        };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://mcp-tools-z-image-turbo.hf.space',
+        [fullPrompt, zImageRes, seed, 8, 3, true],
+        5500,
+        '/generate',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('zimage3-empty');
+        return {
+          buf,
+          mime: 'image/webp',
+          provider: 'HuggingFace-Z-Image-Turbo',
+        };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://cpuai-z-image-turbo.hf.space',
+        [fullPrompt, zImageRes, seed, 8, 3, true, [], false],
+        5500,
+        '/generate',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('zimage4-empty');
+        return {
+          buf,
+          mime: 'image/webp',
+          provider: 'HuggingFace-Z-Image-Turbo',
+        };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://rahul7star-z-image-turbo.hf.space',
+        [fullPrompt, fluxHeight, fluxWidth, 9, seed, true, 1],
+        5500,
+        '/generate_image',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('zimage5-empty');
+        return {
+          buf,
+          mime: 'image/webp',
+          provider: 'HuggingFace-Z-Image-Turbo',
+        };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://multimodalart-stable-diffusion-3-5-large-turbox.hf.space',
+        [fullPrompt, 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry', seed, true, Math.min(1024, fluxWidth), Math.min(1024, fluxHeight), 1.5, 8],
+        5500,
+        '/infer',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('sd35-empty');
+        return {
+          buf,
+          mime: 'image/webp',
+          provider: 'HuggingFace-SD3.5-Turbo',
+        };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://carrekop10-flux-1-schnell-t2i.hf.space',
+        [fullPrompt],
+        5500,
+        '/predict',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('flux-t2i-empty');
+        return {
+          buf,
+          mime: 'image/webp',
+          provider: 'HuggingFace-FLUX.1-schnell',
         };
       }),
       generateGradioFluxPhotoBuffer(
         'https://kingnish-sdxl-flash.hf.space',
         [fullPrompt, 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry', true, seed, fluxWidth, fluxHeight, 3, 8, true],
-        isServerlessFast ? 6000 : 11000,
+        5500,
         '/run',
         clientToken
       ).then((buf) => {
@@ -1684,20 +2018,31 @@ export async function generateReliablePhoto(
         return {
           buf,
           mime: 'image/webp',
-          provider: hasXkiro ? 'Xkiro-SenseNova-SDXL' : 'SDXL-Flash',
+          provider: 'HuggingFace-SDXL-Flash',
         };
       }),
     ]);
     return await finalize(fastWinner.buf, fastWinner.mime, fastWinner.provider);
   } catch {
-    if (isServerlessFast) {
-      // On serverless without local FFmpeg, avoid blocking on AI Horde polling; return null so handler sends pendingHorde immediately
-      return null;
-    }
+    // Continue to Xkiro SenseNova U1.5 Lite failover below
   }
 
-  // Long-running Node server fallback: bounded short AI Horde poll (10s max)
-  const hordeBuf = await generateAiHordePhotoBuffer(`${compiledScenePrompt}, ${framingHint}`, aspectRatio, 10000);
+  // Reliable Xkiro SenseNova U1.5 Lite failover (works cleanly on both serverless & full Node)
+  const xkiroPhoto = await generateXkiroImagePhoto(
+    fullPrompt,
+    aspectRatio,
+    isServerlessFast ? 24000 : 32000
+  );
+  if (xkiroPhoto) {
+    return await finalize(xkiroPhoto.buffer, xkiroPhoto.mimeType, xkiroPhoto.provider);
+  }
+
+  if (isServerlessFast) {
+    return null;
+  }
+
+  // Long-running Node server fallback: bounded short AI Horde poll (6.5s max)
+  const hordeBuf = await generateAiHordePhotoBuffer(`${compiledScenePrompt}, ${framingHint}`, aspectRatio, 6500);
   if (hordeBuf) {
     return await finalize(
       hordeBuf,
@@ -2024,12 +2369,9 @@ export async function generateAiPhotoEditViaHuggingFace(
   clientHfToken?: string
 ): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
   const token = clientHfToken || getHfAccessToken();
-  if (!token) return null;
 
   // 1. Try Hugging Face Inference Providers (FLUX.1-Kontext-dev & Qwen-Image-Edit)
-  if (!clientHfToken && isHfInferenceInCooldown()) {
-    // Skip paid Inference Providers while in 402 credit cooldown and move straight to Gradio spaces
-  } else {
+  if (token && (Boolean(clientHfToken) || !isHfPaidRouterInCooldown())) {
     try {
       const client = new InferenceClient(token);
       const inputBlob = new Blob([new Uint8Array(sourceBuffer)], { type: sourceMime || 'image/jpeg' });
@@ -2048,7 +2390,7 @@ export async function generateAiPhotoEditViaHuggingFace(
               provider: item.provider,
               parameters: { prompt: editInstruction },
             } as any,
-            { signal: AbortSignal.timeout(14000) }
+            { signal: AbortSignal.timeout(9000) }
           );
           if (outBlob && outBlob.size > 4000) {
             const buf = Buffer.from(await outBlob.arrayBuffer());
@@ -2062,7 +2404,7 @@ export async function generateAiPhotoEditViaHuggingFace(
           }
         } catch (err: any) {
           if (/401|402|403|payment|credit|balance/i.test(String(err?.message || err))) {
-            if (!clientHfToken) markHfInferenceCreditsExhausted();
+            if (!clientHfToken) markHfPaidRouterExhausted();
             break;
           }
         }
@@ -2072,106 +2414,147 @@ export async function generateAiPhotoEditViaHuggingFace(
     }
   }
 
-  // 2. Try live RUNNING ZeroGPU Photo-Editing Spaces with HF_TOKEN
-  const authHeaders: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    'X-HF-Token': token,
-  };
-  const editSpaces = [
-    {
-      baseUrl: 'https://multimodalart-qwen-image-edit-fast.hf.space',
-      buildData: (uploadedPath: string) => [
-        { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
-        editInstruction,
-        0,
-        true,
-        1,
-        8,
-        false,
-      ],
-      provider: 'Qwen-Image-Edit-Fast',
-    },
+  if (!clientHfToken && isHfZeroGpuInCooldown()) {
+    return null;
+  }
+
+  // 2. Race live Photo-Editing Gradio Spaces in parallel
+  const authHeaders: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}`, 'X-HF-Token': token }
+    : {};
+  const seed = Math.floor(Math.random() * 2147483647);
+
+  interface EditSpaceDef {
+    baseUrl: string;
+    endpoint: string;
+    timeoutMs: number;
+    buildData: (uploadedPath: string) => any[];
+    provider: string;
+  }
+
+  const editSpaces: EditSpaceDef[] = [
     {
       baseUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
+      endpoint: '/infer',
+      timeoutMs: 7500,
       buildData: (uploadedPath: string) => [
         { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
         editInstruction,
         0,
         true,
         2.5,
-        20,
+        12,
       ],
       provider: 'FLUX.1-Kontext-Dev',
     },
     {
+      baseUrl: 'https://multimodalart-qwen-image-edit-fast.hf.space',
+      endpoint: '/infer',
+      timeoutMs: 7500,
+      buildData: (uploadedPath: string) => [
+        { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        editInstruction,
+        0,
+        true,
+        1,
+        4,
+        false,
+      ],
+      provider: 'Qwen-Image-Edit-Fast',
+    },
+    {
       baseUrl: 'https://qwen-qwen-image-edit.hf.space',
+      endpoint: '/infer',
+      timeoutMs: 7500,
       buildData: (uploadedPath: string) => [
         { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
         editInstruction,
         0,
         true,
         4,
-        24,
+        12,
         false,
       ],
       provider: 'Qwen-Image-Edit',
     },
   ];
 
-  for (const sp of editSpaces) {
+  const runEditSpace = async (sp: EditSpaceDef): Promise<{ buffer: Buffer; mimeType: string; provider: string }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), sp.timeoutMs);
     try {
-      const form = new FormData();
-      form.append('files', new Blob([new Uint8Array(sourceBuffer)], { type: sourceMime || 'image/jpeg' }), 'photo.jpg');
-      const upRes = await fetch(`${sp.baseUrl}/gradio_api/upload`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: form,
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!upRes.ok) continue;
-      const uploadedPaths: any = await upRes.json();
-      const uploadedPath = Array.isArray(uploadedPaths) ? uploadedPaths[0] : '';
-      if (!uploadedPath) continue;
+      const headerAttempts: Array<Record<string, string>> = token ? [authHeaders, {}] : [{}];
+      for (let hIdx = 0; hIdx < headerAttempts.length; hIdx++) {
+        const hdrs = headerAttempts[hIdx];
+        const form = new FormData();
+        form.append('files', new Blob([new Uint8Array(sourceBuffer)], { type: sourceMime || 'image/jpeg' }), 'photo.jpg');
+        const upRes = await fetch(`${sp.baseUrl}/gradio_api/upload`, {
+          method: 'POST',
+          headers: hdrs,
+          body: form,
+          signal: controller.signal,
+        });
+        if (!upRes.ok) {
+          if ((upRes.status === 401 || upRes.status === 403) && hIdx === 0 && headerAttempts.length > 1) continue;
+          throw new Error(`upload_${upRes.status}`);
+        }
+        const uploadedPaths: any = await upRes.json();
+        const uploadedPath = Array.isArray(uploadedPaths) ? uploadedPaths[0] : '';
+        if (!uploadedPath) throw new Error('upload_empty');
 
-      const postRes = await fetch(`${sp.baseUrl}/gradio_api/call/infer`, {
-        method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: sp.buildData(uploadedPath) }),
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!postRes.ok) continue;
-      const postJson: any = await postRes.json();
-      if (!postJson?.event_id) continue;
+        const postRes = await fetch(`${sp.baseUrl}/gradio_api/call${sp.endpoint}`, {
+          method: 'POST',
+          headers: { ...hdrs, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: sp.buildData(uploadedPath) }),
+          signal: controller.signal,
+        });
+        if (!postRes.ok) throw new Error(`post_${postRes.status}`);
+        const postJson: any = await postRes.json();
+        if (!postJson?.event_id) throw new Error('missing_event_id');
 
-      const sseRes = await fetch(`${sp.baseUrl}/gradio_api/call/infer/${postJson.event_id}`, {
-        headers: authHeaders,
-        signal: AbortSignal.timeout(18000),
-      });
-      if (!sseRes.ok) continue;
-      const sseText = await sseRes.text();
-      if (sseText.includes('event: error')) continue;
-      const match = sseText.match(/"url":\s*"([^"]+)"/);
-      if (!match?.[1]) continue;
+        const sseRes = await fetch(`${sp.baseUrl}/gradio_api/call${sp.endpoint}/${postJson.event_id}`, {
+          headers: hdrs,
+          signal: controller.signal,
+        });
+        if (!sseRes.ok) throw new Error(`sse_${sseRes.status}`);
+        const sseText = await sseRes.text();
+        if (sseText.includes('event: error')) {
+          const isZeroGpuQuota = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(sseText);
+          if (isZeroGpuQuota && !clientHfToken) {
+            markHfZeroGpuExhausted();
+          }
+          if (hIdx === 0 && headerAttempts.length > 1 && /token|auth|unauthorized/i.test(sseText) && !isZeroGpuQuota) continue;
+          throw new Error('sse_event_error');
+        }
+        const match = sseText.match(/"url":\s*"([^"]+)"/);
+        if (!match?.[1]) throw new Error('no_output_url');
 
-      const imgUrl = match[1].startsWith('http')
-        ? match[1]
-        : `${sp.baseUrl}/gradio_api/file=${match[1]}`;
-      const imgRes = await fetch(imgUrl, { headers: authHeaders, signal: AbortSignal.timeout(8000) });
-      if (!imgRes.ok) continue;
-      const buf = Buffer.from(await imgRes.arrayBuffer());
-      if (buf.length > 4000) {
-        return {
-          buffer: buf,
-          mimeType: detectImageMimeType(buf, 'image/webp'),
-          provider: sp.provider,
-        };
+        const imgUrl = match[1].startsWith('http')
+          ? match[1]
+          : `${sp.baseUrl}/gradio_api/file=${match[1]}`;
+        const imgRes = await fetch(imgUrl, { headers: hdrs, signal: controller.signal });
+        if (!imgRes.ok) throw new Error(`img_${imgRes.status}`);
+        const buf = Buffer.from(await imgRes.arrayBuffer());
+        if (buf.length > 4000) {
+          return {
+            buffer: buf,
+            mimeType: detectImageMimeType(buf, 'image/webp'),
+            provider: sp.provider,
+          };
+        }
+        throw new Error('img_too_small');
       }
-    } catch {
-      // Try next edit space
+      throw new Error('edit_space_failed');
+    } finally {
+      clearTimeout(timer);
     }
-  }
+  };
 
-  return null;
+  try {
+    return await Promise.any(editSpaces.map((sp) => runEditSpace(sp)));
+  } catch {
+    return null;
+  }
 }
 
 export async function editPhotoWithSenseNova(
@@ -2244,7 +2627,26 @@ export async function editPhotoWithSenseNova(
     };
   }
 
-  // 2. Fallback to AI Horde img2img anchored to uploaded pixels
+  // 2. Try Xkiro image edit endpoint if enabled for the active key
+  const xkiroEdited = await generateXkiroImageEdit(
+    sourceBuffer,
+    sourceMime,
+    editInstruction,
+    effectiveAspect,
+    16000
+  );
+  if (xkiroEdited) {
+    const formatted = hooks?.enhancePhoto
+      ? await hooks.enhancePhoto(xkiroEdited.buffer, xkiroEdited.mimeType, width, height, jpegQ)
+      : { buffer: xkiroEdited.buffer, mimeType: xkiroEdited.mimeType };
+    return {
+      ...formatted,
+      aspectRatio: effectiveAspect,
+      provider: xkiroEdited.provider,
+    };
+  }
+
+  // 3. Fallback to AI Horde img2img anchored to uploaded pixels
   const editedRaw = await generateAiHordeImg2ImgBuffer(
     sourceBuffer,
     img2imgPlan.editedPrompt,
@@ -2261,6 +2663,19 @@ export async function editPhotoWithSenseNova(
       ...formatted,
       aspectRatio: effectiveAspect,
       provider: hasXkiro ? 'Xkiro-SenseNova-Edit-SDXL' : 'Photo-Edit-Img2Img',
+    };
+  }
+
+  // 4. Final fallback: Vision-guided SenseNova U1.5 Lite regeneration when pixel-edit workers are unavailable
+  const xkiroRegen = await generateXkiroImagePhoto(img2imgPlan.editedPrompt, effectiveAspect, 24000);
+  if (xkiroRegen) {
+    const formatted = hooks?.enhancePhoto
+      ? await hooks.enhancePhoto(xkiroRegen.buffer, xkiroRegen.mimeType, width, height, jpegQ)
+      : { buffer: xkiroRegen.buffer, mimeType: xkiroRegen.mimeType };
+    return {
+      ...formatted,
+      aspectRatio: effectiveAspect,
+      provider: xkiroRegen.provider,
     };
   }
 
@@ -2448,6 +2863,27 @@ export async function handleGenerateImageRequest(
         };
       }
 
+      const xkiroEdited = await generateXkiroImageEdit(
+        sourceBuffer,
+        rawMime,
+        cleanPrompt,
+        effectiveAspect,
+        14000
+      );
+      if (xkiroEdited) {
+        return {
+          status: 200,
+          body: {
+            imageUrl: `data:${xkiroEdited.mimeType};base64,${xkiroEdited.buffer.toString('base64')}`,
+            prompt: cleanPrompt,
+            aspectRatio: effectiveAspect,
+            quality,
+            edited: true,
+            provider: xkiroEdited.provider,
+          },
+        };
+      }
+
       const hordeJobId = await submitAiHordeImg2ImgJob(
         sourceBuffer,
         plan.editedPrompt,
@@ -2462,6 +2898,7 @@ export async function handleGenerateImageRequest(
             pendingHorde: true,
             hordeJobId,
             editedPrompt: plan.editedPrompt,
+            strength: plan.strength,
             aspectRatio: effectiveAspect,
             quality,
             edited: true,
@@ -2474,6 +2911,7 @@ export async function handleGenerateImageRequest(
         body: {
           imageUrl: null,
           editedPrompt: plan.editedPrompt,
+          strength: plan.strength,
           aspectRatio: effectiveAspect,
           quality,
           edited: true,
@@ -2736,7 +3174,7 @@ export async function generateViaHfInferenceRouterVideo(
   const token = getHfAccessToken();
   if (!token) return null;
 
-  if (isHfInferenceInCooldown()) return null;
+  if (isHfPaidRouterInCooldown()) return null;
 
   const client = new InferenceClient(token);
   const attempts: Array<{ model: string; provider: 'fal-ai' | 'wavespeed' | 'replicate' | 'hf-inference' }> = [
@@ -2752,6 +3190,7 @@ export async function generateViaHfInferenceRouterVideo(
   ];
 
   for (const attempt of attempts) {
+    if (attempt.provider !== 'hf-inference' && isHfPaidRouterInCooldown()) continue;
     try {
       const blob = await client.textToVideo(
         {
@@ -2774,8 +3213,11 @@ export async function generateViaHfInferenceRouterVideo(
       }
     } catch (err: any) {
       if (/401|402|403|payment|credit|balance/i.test(String(err?.message || err))) {
-        markHfInferenceCreditsExhausted();
-        break;
+        if (attempt.provider === 'hf-inference') {
+          markHfInferenceCreditsExhausted();
+          break;
+        }
+        markHfPaidRouterExhausted();
       }
     }
   }
@@ -3368,9 +3810,9 @@ export async function pollStatelessVideoJob(
     // Tier errored or timed out; advance cleanly to next tier below
   }
 
-  // If shared server IP hit ZeroGPU quota across 2 consecutive tiers without an HF_TOKEN, fail fast so browser direct edge takes over immediately
+  // Fast-fail if ZeroGPU quota hit across 2 consecutive tiers so browser direct edge takes over immediately
   const nextQuotaCount = hadQuotaError ? (state.qc || 0) + 1 : 0;
-  if (!token && nextQuotaCount >= 2) {
+  if (nextQuotaCount >= 2) {
     return {
       status: 200,
       body: {
@@ -3418,6 +3860,565 @@ export async function pollStatelessVideoJob(
       status: 'failed',
       progress: 0,
       error: 'Video generation servers are currently busy. Please try again in a moment.',
+    },
+  };
+}
+
+// ============================================================================
+// Live Voice Conversation & Hugging Face Text-to-Speech
+// ============================================================================
+
+const VOICE_ACTOR_BACKEND_MAP: Record<string, { kokoro: string; edge: string }> = {
+  af_heart: { kokoro: 'af_heart', edge: 'en-US-AriaNeural - en-US (Female)' },
+  af_bella: { kokoro: 'af_bella', edge: 'en-US-AvaNeural - en-US (Female)' },
+  af_nova: { kokoro: 'af_nova', edge: 'en-US-EmmaNeural - en-US (Female)' },
+  am_adam: { kokoro: 'am_adam', edge: 'en-US-AndrewNeural - en-US (Male)' },
+  am_michael: { kokoro: 'am_michael', edge: 'en-US-BrianNeural - en-US (Male)' },
+  bf_emma: { kokoro: 'bf_emma', edge: 'en-GB-SoniaNeural - en-GB (Female)' },
+  bm_george: { kokoro: 'bm_george', edge: 'en-GB-RyanNeural - en-GB (Male)' },
+};
+
+function sanitizeSpeechSynthesisText(rawText: string): string {
+  return String(rawText || '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, ' ')
+    .replace(/:::FILE_ARTIFACT:::[\s\S]*?:::END_FILE_ARTIFACT:::/gi, ' ')
+    .replace(/:::STEPS:::[\s\S]*?:::END_STEPS:::/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' Code snippet omitted. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[*_#>~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 650);
+}
+
+async function fetchRemoteAudioAsDataUrl(
+  fileUrl: string,
+  fallbackMime: string
+): Promise<{ audioDataUrl: string; mimeType: string } | null> {
+  try {
+    const audioRes = await fetch(fileUrl, { signal: AbortSignal.timeout(7000) });
+    if (!audioRes.ok) return null;
+    const arr = await audioRes.arrayBuffer();
+    if (arr.byteLength < 256) return null;
+    const contentType = (audioRes.headers.get('content-type') || fallbackMime).split(';')[0].trim();
+    const mimeType = contentType.startsWith('audio/') ? contentType : fallbackMime;
+    const b64 = Buffer.from(arr).toString('base64');
+    return {
+      audioDataUrl: `data:${mimeType};base64,${b64}`,
+      mimeType,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function runGradioTtsAudio(
+  spaceBase: string,
+  endpoint: string,
+  payloadData: unknown[],
+  fallbackMime: string,
+  timeoutMs: number
+): Promise<{ audioDataUrl: string; mimeType: string } | null> {
+  const postRes = await fetch(`${spaceBase}/gradio_api/call${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: payloadData }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!postRes.ok) {
+    const errText = await postRes.text().catch(() => '');
+    if (postRes.status === 429 || /ZeroGPU quota|exceeded your.*quota/i.test(errText)) {
+      markHfZeroGpuExhausted();
+    }
+    return null;
+  }
+  const postJson: any = await postRes.json().catch(() => null);
+  const eventId = postJson?.event_id;
+  if (!eventId) return null;
+
+  const sseRes = await fetch(`${spaceBase}/gradio_api/call${endpoint}/${eventId}`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!sseRes.ok) return null;
+  const sseText = await sseRes.text();
+  if (/ZeroGPU quota|exceeded your.*quota/i.test(sseText)) {
+    markHfZeroGpuExhausted();
+    return null;
+  }
+  if (sseText.includes('event: error')) return null;
+
+  const urlMatch = sseText.match(/"url":\s*"([^"]+\.(?:wav|mp3|ogg|flac|m4a)[^"]*)"/i);
+  const pathMatch = sseText.match(/"path":\s*"([^"]+\.(?:wav|mp3|ogg|flac|m4a))"/i);
+  const rawUrl = urlMatch?.[1]
+    ? urlMatch[1].startsWith('http')
+      ? urlMatch[1]
+      : `${spaceBase}/gradio_api/file=${urlMatch[1]}`
+    : pathMatch?.[1]
+    ? `${spaceBase}/gradio_api/file=${pathMatch[1]}`
+    : null;
+  if (!rawUrl) return null;
+  return fetchRemoteAudioAsDataUrl(rawUrl, fallbackMime);
+}
+
+export async function synthesizeVoiceWithHuggingFace(params: {
+  text: string;
+  voiceActor?: string;
+  rate?: number;
+  pitch?: number;
+  clientHfToken?: string;
+}): Promise<{
+  audioDataUrl: string | null;
+  mimeType?: string;
+  provider?: string;
+  modelUsed?: string;
+}> {
+  const cleanSpeech = sanitizeSpeechSynthesisText(params.text);
+  if (!cleanSpeech) {
+    return { audioDataUrl: null };
+  }
+
+  const actorKey =
+    typeof params.voiceActor === 'string' && VOICE_ACTOR_BACKEND_MAP[params.voiceActor]
+      ? params.voiceActor
+      : 'am_adam';
+  const preset = VOICE_ACTOR_BACKEND_MAP[actorKey] || VOICE_ACTOR_BACKEND_MAP.am_adam;
+  const isBengali = /[\u0980-\u09FF]/.test(cleanSpeech);
+
+  const numericRate = Number(params.rate);
+  const safeRate = Number.isFinite(numericRate) ? Math.max(0.7, Math.min(1.5, numericRate)) : 1.0;
+  const numericPitch = Number(params.pitch);
+  const safePitch = Number.isFinite(numericPitch) ? Math.max(0.65, Math.min(1.25, numericPitch)) : 0.78;
+
+  // Race Gemini TTS (Charon deep male) + HF Kokoro/Edge male voices in parallel so fastest deep male audio wins
+  const ttsRacers: Array<
+    Promise<{ audioDataUrl: string; mimeType: string; provider: string; modelUsed: string }>
+  > = [];
+
+  const geminiApiKey = getGeminiApiKey();
+  if (geminiApiKey && !isGeminiModelInCooldown('gemini-3.8-flash-lite-tts')) {
+    const audioAi = new GoogleGenAI({
+      apiKey: geminiApiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: { 'User-Agent': 'aistudio-build' },
+        retryOptions: { attempts: 1 },
+        timeout: 4500,
+      },
+    });
+    const geminiMaleVoice =
+      actorKey === 'am_michael' || actorKey === 'bm_george' ? 'Fenrir' : 'Charon';
+
+    ttsRacers.push(
+      Promise.race([
+        audioAi.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [
+            {
+              type: 'text',
+              text: cleanSpeech,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: 'Very deep, thick, low-pitched bass-baritone adult male voice with rich chest resonance, calm, warm and authoritative',
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                ...(isBengali ? {} : { language: 'en-US' }),
+                voice: geminiMaleVoice,
+              },
+            ],
+          },
+          store: false,
+        }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('gemini_tts_timeout')), 4500)),
+      ])
+        .then((interaction) => {
+          const audio = interaction.output_audio;
+          if (!audio?.data) throw new Error('gemini_tts_empty');
+          const mimeType = (audio.mime_type || 'audio/wav').split(';')[0].trim() || 'audio/wav';
+          return {
+            audioDataUrl: `data:${mimeType};base64,${audio.data}`,
+            mimeType,
+            provider: `Gemini TTS (${geminiMaleVoice})`,
+            modelUsed: 'gemini-3.8-flash-lite-tts',
+          };
+        })
+        .catch((err: any) => {
+          const msg = String(err?.message || err);
+          if (/403|404|NOT_FOUND|429|rate limit|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+            geminiUnavailableCache.set('gemini-3.8-flash-lite-tts', Date.now() + 2 * 60 * 1000);
+          }
+          throw err;
+        })
+    );
+  }
+
+  if (!isHfZeroGpuInCooldown() && !isBengali) {
+    ttsRacers.push(
+      runGradioTtsAudio(
+        'https://remsky-kokoro-tts-zero.hf.space',
+        '/generate_speech_from_ui',
+        [cleanSpeech, [preset.kokoro], safeRate],
+        'audio/wav',
+        3200
+      ).then((audio) => {
+        if (!audio) throw new Error('kokoro_empty');
+        return {
+          ...audio,
+          provider: 'Hugging Face Space (Kokoro-82M)',
+          modelUsed: `hexgrad/Kokoro-82M (${preset.kokoro})`,
+        };
+      })
+    );
+  }
+
+  const ratePct = Math.max(-50, Math.min(50, Math.round((safeRate - 1) * 100)));
+  const pitchHz = Math.max(-30, Math.min(-10, Math.round((safePitch - 1) * 45) - 12));
+  const edgeVoice = isBengali ? 'bn-BD-PradeepNeural - bn-BD (Male)' : preset.edge;
+  ttsRacers.push(
+    runGradioTtsAudio(
+      'https://innoai-edge-tts-text-to-speech.hf.space',
+      '/tts_interface',
+      [cleanSpeech, edgeVoice, ratePct, pitchHz],
+      'audio/mpeg',
+      3200
+    ).then((audio) => {
+      if (!audio) throw new Error('edge_empty');
+      return {
+        ...audio,
+        provider: 'Hugging Face Space (Neural TTS)',
+        modelUsed: edgeVoice.split(' - ')[0],
+      };
+    })
+  );
+
+  try {
+    return await Promise.any(ttsRacers);
+  } catch {
+    // Fall through cleanly
+  }
+
+  const hfToken = params.clientHfToken || getHfAccessToken();
+  if (hfToken && (!isHfInferenceInCooldown() || Boolean(params.clientHfToken))) {
+    try {
+      const client = new InferenceClient(hfToken);
+      for (const ttsModel of ['hexgrad/Kokoro-82M', 'facebook/mms-tts-eng']) {
+        try {
+          const blob = await client.textToSpeech(
+            {
+              model: ttsModel,
+              inputs: cleanSpeech,
+              provider: 'hf-inference',
+            } as any,
+            { signal: AbortSignal.timeout(4500) }
+          );
+          const arr = await blob.arrayBuffer();
+          if (arr.byteLength > 256) {
+            const mimeType = (blob.type || 'audio/flac').split(';')[0].trim() || 'audio/flac';
+            return {
+              audioDataUrl: `data:${mimeType};base64,${Buffer.from(arr).toString('base64')}`,
+              mimeType,
+              provider: `Hugging Face Inference (${ttsModel})`,
+              modelUsed: ttsModel,
+            };
+          }
+        } catch (err: any) {
+          if (/401|402|403|payment|credit|balance/i.test(String(err?.message || err))) {
+            if (!params.clientHfToken) markHfInferenceCreditsExhausted();
+            break;
+          }
+        }
+      }
+    } catch {
+      // Return null cleanly
+    }
+  }
+
+  return { audioDataUrl: null };
+}
+
+async function callHuggingFaceFastLiveChat(
+  payloadMessages: any[],
+  clientToken?: string
+): Promise<{ content: string; modelUsed: string } | null> {
+  const token = clientToken || getHfAccessToken();
+  if (!token) return null;
+  if (!clientToken && (isHfPaidRouterInCooldown() || isHfInferenceInCooldown())) return null;
+
+  const fastHfModels = [
+    'Qwen/Qwen3-235B-A22B-Instruct-2507:fastest',
+    'meta-llama/Llama-3.3-70B-Instruct:fastest',
+    'Qwen/Qwen3-30B-A3B-Instruct-2507:fastest',
+    'Qwen/Qwen2.5-72B-Instruct:fastest',
+    'meta-llama/Llama-3.1-8B-Instruct:fastest',
+  ];
+
+  for (const model of fastHfModels) {
+    try {
+      const res = await fetch(HF_CHAT_ROUTER_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: payloadMessages,
+          max_tokens: 180,
+          temperature: 0.6,
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+
+      if (!res.ok) {
+        if (res.status === 402) {
+          if (!clientToken) {
+            markHfPaidRouterExhausted();
+            markHfInferenceCreditsExhausted();
+          }
+          return null;
+        }
+        if (res.status === 401 || res.status === 403) return null;
+        continue;
+      }
+
+      const data: any = await res.json();
+      const rawText = extractTextFromChoiceContent(data?.choices?.[0]?.message?.content);
+      const { content: trimmed } = splitThoughtAndContent(rawText);
+      if (trimmed.length > 0) {
+        return { content: trimmed, modelUsed: model.replace(/:fastest$/, '') };
+      }
+    } catch {
+      // Fail over cleanly to next fast HF model
+    }
+  }
+
+  return null;
+}
+
+export async function handleTtsRequest(params: {
+  text?: string;
+  voiceActor?: string;
+  rate?: number;
+  pitch?: number;
+  clientHfToken?: string;
+}): Promise<{ status: number; body: Record<string, any> }> {
+  const { text, voiceActor, rate, pitch, clientHfToken } = params;
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    return { status: 400, body: { error: 'text is required' } };
+  }
+  const result = await synthesizeVoiceWithHuggingFace({
+    text,
+    voiceActor: voiceActor || 'am_adam',
+    rate,
+    pitch,
+    clientHfToken,
+  });
+  return {
+    status: 200,
+    body: {
+      audioDataUrl: result.audioDataUrl,
+      mimeType: result.mimeType || null,
+      provider: result.provider || 'browser-speech',
+      modelUsed: result.modelUsed || null,
+      fallback: result.audioDataUrl ? null : 'browser',
+    },
+  };
+}
+
+export async function handleLiveVoiceRequest(params: {
+  messages?: any[];
+  audioData?: string;
+  mimeType?: string;
+  transcriptHint?: string;
+  voiceActor?: string;
+  rate?: number;
+  pitch?: number;
+  skipTts?: boolean;
+  clientHfToken?: string;
+}): Promise<{ status: number; body: Record<string, any> }> {
+  const { messages, audioData, mimeType, transcriptHint, voiceActor, rate, pitch, skipTts, clientHfToken } = params;
+  let spokenTranscript = typeof transcriptHint === 'string' ? transcriptHint.trim() : '';
+
+  const baseMessages = Array.isArray(messages)
+    ? messages
+        .filter((m: any) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+        .slice(-8)
+        .map((m: any) => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content: String(m.content).trim(),
+        }))
+    : [];
+
+  const liveVoiceSystemPrompt =
+    'You are BloopX AI in a live real-time voice conversation. Never refer to yourself as Sensenova or any third-party brand. Answer immediately without any thinking steps or preamble, warmly and naturally in 1 to 2 short spoken sentences suitable for reading aloud. Match the user language (default English unless spoken in Bengali or another language). Do NOT use markdown formatting, asterisks, bullet lists, code blocks, or emojis.';
+
+  let aiReply: { content: string; modelUsed: string; provider: string } | null = null;
+  const geminiApiKey = getGeminiApiKey();
+  const standardAi = geminiApiKey
+    ? new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' }, retryOptions: { attempts: 1 }, timeout: 5500 },
+      })
+    : null;
+
+  // If raw audio was sent without browser transcript, transcribe swiftly (HF Whisper or Gemini transcribe)
+  if (!spokenTranscript && typeof audioData === 'string' && audioData.trim().length > 32) {
+    spokenTranscript = await transcribeAudioWithGemini(
+      audioData,
+      mimeType,
+      clientHfToken,
+      undefined
+    );
+    if (!spokenTranscript && baseMessages.length === 0) {
+      return { status: 200, body: { transcript: '', reply: '', noSpeech: true } };
+    }
+  }
+
+  if (spokenTranscript) {
+    const last = baseMessages[baseMessages.length - 1];
+    if (!last || last.role !== 'user' || last.content !== spokenTranscript) {
+      baseMessages.push({ role: 'user', content: spokenTranscript });
+    }
+  }
+
+  if (baseMessages.length === 0) {
+    return { status: 200, body: { transcript: '', reply: '', noSpeech: true } };
+  }
+
+  // Tier 1 (Primary): Hugging Face Best Fast Non-Thinking Instruct Models (Llama-3.3-70B / Qwen2.5-72B / Llama-3.1-8B)
+  const payloadMessages = [{ role: 'system', content: liveVoiceSystemPrompt }, ...baseMessages];
+  try {
+    const hfRes = await callHuggingFaceFastLiveChat(payloadMessages, clientHfToken);
+    if (hfRes?.content) {
+      aiReply = {
+        content: hfRes.content,
+        modelUsed: hfRes.modelUsed,
+        provider: `Hugging Face (${hfRes.modelUsed})`,
+      };
+    }
+  } catch {}
+
+  // Tier 2 (Fast Non-Thinking Failover): Gemini 3.5 Flash Lite
+  if (!aiReply && standardAi && !isGeminiModelInCooldown('gemini-3.5-flash-lite')) {
+    const transcriptLines = baseMessages.map(
+      (m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content}`
+    );
+    try {
+      const interaction = await Promise.race([
+        standardAi.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: [{ type: 'text', text: `${transcriptLines.join('\n')}\nAssistant:` }],
+          system_instruction: liveVoiceSystemPrompt,
+          store: false,
+        }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('live_timeout')), 4500)),
+      ]);
+      const rawText = interaction.output_text?.trim() || '';
+      const cleanText = rawText.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim();
+      if (cleanText) {
+        aiReply = {
+          content: cleanText,
+          modelUsed: 'gemini-3.5-flash-lite',
+          provider: 'Gemini Live (gemini-3.5-flash-lite)',
+        };
+      }
+    } catch (err: any) {
+      console.warn('Fast Gemini Live Voice attempt:', err?.message || err);
+    }
+  }
+
+  // Tier 3: Fast Xkiro fallback
+  if (!aiReply) {
+    try {
+      const xkiroRes = await Promise.race([
+        callXkiroChat(payloadMessages, false),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2800)),
+      ]);
+      if (xkiroRes?.content) {
+        aiReply = {
+          content: xkiroRes.content,
+          modelUsed: xkiroRes.modelUsed,
+          provider: `Xkiro (${xkiroRes.modelUsed})`,
+        };
+      }
+    } catch {}
+  }
+
+  // Tier 4: Zero-key fast fallback
+  if (!aiReply) {
+    try {
+      const zeroRes = await Promise.race([
+        callZeroKeyFallbackChat(payloadMessages, undefined, false),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+      if (zeroRes?.content) {
+        aiReply = {
+          content: zeroRes.content,
+          modelUsed: zeroRes.modelUsed,
+          provider: zeroRes.modelUsed,
+        };
+      }
+    } catch {}
+  }
+
+  if (!aiReply) {
+    return {
+      status: 503,
+      body: {
+        error: 'Live voice servers are temporarily busy. Please try again in a moment.',
+      },
+    };
+  }
+
+  const cleanReply = sanitizeSpeechSynthesisText(aiReply.content) || aiReply.content.trim();
+
+  if (skipTts) {
+    return {
+      status: 200,
+      body: {
+        transcript: spokenTranscript,
+        reply: cleanReply,
+        audioDataUrl: null,
+        mimeType: null,
+        chatProvider: aiReply.provider,
+        ttsProvider: 'deferred',
+        modelUsed: aiReply.modelUsed,
+      },
+    };
+  }
+
+  // Race deep male TTS (Gemini Charon + HF Kokoro/Edge male) with 3600ms ceiling
+  const ttsRes = await Promise.race([
+    synthesizeVoiceWithHuggingFace({
+      text: cleanReply,
+      voiceActor: voiceActor || 'am_adam',
+      rate,
+      pitch,
+      clientHfToken,
+    }),
+    new Promise<{ audioDataUrl: null }>((resolve) =>
+      setTimeout(() => resolve({ audioDataUrl: null }), 3600)
+    ),
+  ]);
+
+  return {
+    status: 200,
+    body: {
+      transcript: spokenTranscript,
+      reply: cleanReply,
+      audioDataUrl: ttsRes.audioDataUrl,
+      mimeType: (ttsRes as any).mimeType || null,
+      chatProvider: aiReply.provider,
+      ttsProvider: (ttsRes as any).provider || 'browser-speech',
+      modelUsed: (ttsRes as any).modelUsed || aiReply.modelUsed,
     },
   };
 }

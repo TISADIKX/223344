@@ -42,9 +42,11 @@ export const VoiceAudioPlayer: React.FC<VoiceAudioPlayerProps> = ({
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
+  const validSrc = typeof src === 'string' && src.trim().length > 0 ? src.trim() : undefined;
+
   const togglePlay = () => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || !validSrc) return;
     if (isPlaying) {
       audio.pause();
       setIsPlaying(false);
@@ -55,7 +57,7 @@ export const VoiceAudioPlayer: React.FC<VoiceAudioPlayerProps> = ({
 
   const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
     const audio = audioRef.current;
-    if (!audio || !resolvedDuration) return;
+    if (!audio || !validSrc || !resolvedDuration) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     audio.currentTime = ratio * resolvedDuration;
@@ -73,31 +75,38 @@ export const VoiceAudioPlayer: React.FC<VoiceAudioPlayerProps> = ({
           : 'bg-[#252525] border border-white/10 rounded-xl px-3 py-2 min-w-[216px] sm:min-w-[252px]'
       }`}
     >
-      <audio
-        ref={audioRef}
-        src={src}
-        preload="metadata"
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) {
-            setResolvedDuration(d);
-          }
-        }}
-        onTimeUpdate={(e) => {
-          setCurrentTime(e.currentTarget.currentTime);
-        }}
-        onEnded={() => {
-          setIsPlaying(false);
-          setCurrentTime(0);
-        }}
-      />
+      {validSrc && (
+        <audio
+          ref={audioRef}
+          src={validSrc}
+          preload="metadata"
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) {
+              setResolvedDuration(d);
+            }
+          }}
+          onTimeUpdate={(e) => {
+            setCurrentTime(e.currentTarget.currentTime);
+          }}
+          onEnded={() => {
+            setIsPlaying(false);
+            setCurrentTime(0);
+          }}
+        />
+      )}
 
       {/* Play / Pause Button */}
       <button
         type="button"
         onClick={togglePlay}
-        className="w-7 h-7 rounded-full bg-white text-gray-950 hover:bg-gray-200 flex items-center justify-center transition cursor-pointer shrink-0"
-        title={isPlaying ? 'Pause voice' : 'Play voice'}
+        disabled={!validSrc}
+        className={`w-7 h-7 rounded-full flex items-center justify-center transition shrink-0 ${
+          validSrc
+            ? 'bg-white text-gray-950 hover:bg-gray-200 cursor-pointer'
+            : 'bg-white/20 text-white/50 cursor-not-allowed'
+        }`}
+        title={validSrc ? (isPlaying ? 'Pause voice' : 'Play voice') : 'Voice recording unavailable'}
       >
         <span className="material-symbols-outlined text-[17px]">
           {isPlaying ? 'pause' : 'play_arrow'}

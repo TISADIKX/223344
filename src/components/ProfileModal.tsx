@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   UserAccount,
@@ -9,12 +9,20 @@ import {
   VideoDuration,
   VideoAspectRatio,
   VideoQuality,
+  VoiceActorId,
 } from '../types';
+import {
+  VOICE_ACTORS,
+  getVoiceActorPreset,
+  selectBrowserSpeechVoice,
+} from '../lib/voicePresets';
+
+export type ProfileSubView = 'main' | 'usage' | 'settings';
 
 interface ProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
-  currentUser: UserAccount;
+  currentUser: UserAccount | null;
   tokenAllowance: UserTokenAllowance | null;
   nowTick: number;
   genSettings: GenerationSettings;
@@ -23,12 +31,12 @@ interface ProfileModalProps {
     value: GenerationSettings[K]
   ) => void;
   onLogout: () => void;
+  onOpenLogin?: () => void;
+  initialSubView?: ProfileSubView;
   formatTokenUsageValue: (tokens: number) => string;
   formatResetCountdown: (resetAt: number, now: number) => string;
   dailyTokenLimit: number;
 }
-
-type ProfileSubView = 'main' | 'usage' | 'settings';
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   isOpen,
@@ -39,11 +47,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   genSettings,
   onUpdateGenSettings,
   onLogout,
+  onOpenLogin,
+  initialSubView = 'main',
   formatTokenUsageValue,
   formatResetCountdown,
   dailyTokenLimit,
 }) => {
-  const [subView, setSubView] = useState<ProfileSubView>('main');
+  const [subView, setSubView] = useState<ProfileSubView>(initialSubView);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSubView(currentUser ? initialSubView : 'settings');
+    }
+  }, [isOpen, initialSubView, currentUser]);
 
   const usedTokens = tokenAllowance?.usedTokens || 0;
   const isLimitReached = usedTokens >= dailyTokenLimit;
@@ -55,7 +71,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     ? formatResetCountdown(tokenAllowance.resetAt, nowTick)
     : '24h';
 
-  const userInitial = (currentUser.name || currentUser.email || 'U')
+  const userInitial = (currentUser?.name || currentUser?.email || 'G')
     .trim()
     .charAt(0)
     .toUpperCase();
@@ -73,7 +89,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 select-none"
+          className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 select-none"
           onClick={handleClose}
         >
           <motion.div
@@ -82,12 +98,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 8 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-[288px] sm:max-w-[308px] bg-[#252525] rounded-3xl p-3.5 shadow-2xl border border-white/10 text-white relative flex flex-col space-y-3 origin-center font-sans"
+            className="w-full max-w-[320px] sm:max-w-[348px] bg-[#252525] rounded-3xl p-3.5 shadow-2xl border border-white/10 text-white relative flex flex-col space-y-3 origin-center font-sans"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Top Header bar with close button & optional Back button */}
             <div className="flex items-center justify-between px-1 pt-0.5">
-              {subView !== 'main' ? (
+              {subView !== 'main' && currentUser ? (
                 <button
                   type="button"
                   onClick={() => setSubView('main')}
@@ -97,15 +113,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <span className="font-medium capitalize">{subView}</span>
                 </button>
               ) : (
-                <span className="text-[13px] font-medium text-gray-300">Account</span>
+                <span className="text-[13px] font-medium text-gray-300">
+                  {currentUser ? (subView === 'settings' ? 'Settings' : 'Account') : 'Settings'}
+                </span>
               )}
 
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.9 }}
                 onClick={handleClose}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer ml-auto"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer ml-auto"
                 title="Close"
+                aria-label="Close"
               >
                 <span className="material-symbols-outlined text-[18px]">close</span>
               </motion.button>
@@ -113,7 +132,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
             <AnimatePresence mode="wait" initial={false}>
               {/* ---------------- VIEW 1: MAIN ---------------- */}
-              {subView === 'main' && (
+              {subView === 'main' && currentUser && (
                 <motion.div
                   key="main"
                   initial={{ opacity: 0, x: -10 }}
@@ -125,9 +144,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   {/* Top User Card */}
                   <div className="bg-[#2e2e2e] border border-white/[0.08] rounded-2xl p-2.5 flex items-center gap-2.5 shadow-sm">
                     <div className="relative shrink-0">
-                      {currentUser.avatarUrl ? (
+                      {currentUser.avatarUrl?.trim() ? (
                         <img
-                          src={currentUser.avatarUrl}
+                          src={currentUser.avatarUrl.trim()}
                           alt={currentUser.name}
                           referrerPolicy="no-referrer"
                           className="w-10 h-10 rounded-full object-cover border border-white/10 bg-black/40"
@@ -184,7 +203,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </span>
                   </motion.button>
 
-                  {/* Sign out Button (under Settings) */}
+                  {/* Sign out Button */}
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.98 }}
@@ -204,7 +223,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
 
               {/* ---------------- VIEW 2: USAGE DETAIL VIEW ---------------- */}
-              {subView === 'usage' && (
+              {subView === 'usage' && currentUser && (
                 <motion.div
                   key="usage"
                   initial={{ opacity: 0, x: 12 }}
@@ -253,7 +272,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSubView('main')}
-                    className="w-full h-8 rounded-xl bg-white/5 hover:bg-white/10 text-[12px] font-medium text-gray-300 hover:text-white transition cursor-pointer"
+                    className="w-full h-9 rounded-xl bg-white/5 hover:bg-white/10 text-[12px] font-medium text-gray-300 hover:text-white transition cursor-pointer"
                   >
                     Back to Account
                   </button>
@@ -268,10 +287,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: 12 }}
                   transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-3 pt-0.5 max-h-[340px] overflow-y-auto pr-0.5"
+                  className="space-y-3 pt-0.5 max-h-[68vh] overflow-y-auto pr-0.5 touch-pan-y"
                 >
-                  <div className="bg-[#2e2e2e] border border-white/[0.08] rounded-2xl p-2.5 space-y-2">
-                    <p className="text-[12px] font-semibold text-white leading-tight">Photo Generation</p>
+                  {/* Voice Chat Settings removed per user request */}
+
+                  <div className="bg-[#2e2e2e] border border-white/[0.08] rounded-2xl p-3 space-y-2">
+                    <p className="text-[12.5px] font-semibold text-white leading-tight">Photo Generation</p>
 
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-[11.5px] text-[#9e9e9e] shrink-0">Aspect Ratio</label>
@@ -280,7 +301,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onChange={(e) =>
                           onUpdateGenSettings('photoAspectRatio', e.target.value as PhotoAspectRatio)
                         }
-                        className="h-7 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[110px]"
+                        className="h-8 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[116px]"
                       >
                         <option value="1:1">1:1</option>
                         <option value="16:9">16:9</option>
@@ -297,7 +318,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onChange={(e) =>
                           onUpdateGenSettings('photoQuality', e.target.value as PhotoQuality)
                         }
-                        className="h-7 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[110px]"
+                        className="h-8 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[116px]"
                       >
                         <option value="standard">Standard</option>
                         <option value="hd">HD</option>
@@ -306,8 +327,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="bg-[#2e2e2e] border border-white/[0.08] rounded-2xl p-2.5 space-y-2">
-                    <p className="text-[12px] font-semibold text-white leading-tight">Video Generation</p>
+                  <div className="bg-[#2e2e2e] border border-white/[0.08] rounded-2xl p-3 space-y-2">
+                    <p className="text-[12.5px] font-semibold text-white leading-tight">Video Generation</p>
 
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-[11.5px] text-[#9e9e9e] shrink-0">Duration</label>
@@ -316,7 +337,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onChange={(e) =>
                           onUpdateGenSettings('videoDuration', Number(e.target.value) as VideoDuration)
                         }
-                        className="h-7 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[110px]"
+                        className="h-8 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[116px]"
                       >
                         <option value={5}>5 seconds</option>
                         <option value={10}>10 seconds</option>
@@ -330,7 +351,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onChange={(e) =>
                           onUpdateGenSettings('videoAspectRatio', e.target.value as VideoAspectRatio)
                         }
-                        className="h-7 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[110px]"
+                        className="h-8 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[116px]"
                       >
                         <option value="16:9">16:9</option>
                         <option value="9:16">9:16</option>
@@ -345,7 +366,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         onChange={(e) =>
                           onUpdateGenSettings('videoQuality', e.target.value as VideoQuality)
                         }
-                        className="h-7 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[110px]"
+                        className="h-8 px-2 rounded-lg bg-[#1f1f1f] border border-white/10 text-[11.5px] text-white outline-none focus:border-white/30 cursor-pointer min-w-[116px]"
                       >
                         <option value="480p">480p</option>
                         <option value="720p">720p</option>
@@ -354,13 +375,28 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setSubView('main')}
-                    className="w-full h-8 rounded-xl bg-white/5 hover:bg-white/10 text-[12px] font-medium text-gray-300 hover:text-white transition cursor-pointer"
-                  >
-                    Back to Account
-                  </button>
+                  {currentUser ? (
+                    <button
+                      type="button"
+                      onClick={() => setSubView('main')}
+                      className="w-full h-9 rounded-xl bg-white/5 hover:bg-white/10 text-[12px] font-medium text-gray-300 hover:text-white transition cursor-pointer"
+                    >
+                      Back to Account
+                    </button>
+                  ) : (
+                    onOpenLogin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleClose();
+                          onOpenLogin();
+                        }}
+                        className="w-full h-9 rounded-xl bg-white text-black hover:bg-gray-200 text-[12.5px] font-semibold transition cursor-pointer"
+                      >
+                        Sign in to sync chats
+                      </button>
+                    )
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>

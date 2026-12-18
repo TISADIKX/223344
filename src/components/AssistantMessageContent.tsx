@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { marked } from 'marked';
 import { GeneratedFileArtifact } from '../types';
 import { downloadGeneratedArtifact } from '../lib/fileGenerator';
+import { selectBrowserSpeechVoice } from '../lib/voicePresets';
 import { ClaudeStarburstIcon } from './ClaudeThinkingBlock';
 
 interface AssistantMessageContentProps {
@@ -236,7 +237,7 @@ const FileArtifactCard: React.FC<{ artifact: GeneratedFileArtifact }> = ({ artif
           aria-label={`Download ${artifact.filename}`}
         >
           <span className="material-symbols-outlined text-[21px]">
-            {downloaded ? 'check' : downloading ? 'hourglass_top' : 'ios_share'}
+            {downloaded ? 'check' : downloading ? 'hourglass_top' : 'download'}
           </span>
         </motion.button>
       </div>
@@ -397,6 +398,14 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
     if (!plainText) return;
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(plainText);
+    const isBengali = /[\u0980-\u09FF]/.test(plainText);
+    const chosenVoice = selectBrowserSpeechVoice(window.speechSynthesis.getVoices(), 'am_adam', isBengali);
+    if (chosenVoice) {
+      utter.voice = chosenVoice;
+      utter.lang = chosenVoice.lang || (isBengali ? 'bn-BD' : 'en-US');
+    }
+    utter.pitch = isBengali ? 0.85 : 0.72;
+    utter.rate = 0.98;
     utter.onend = () => setIsSpeaking(false);
     utter.onerror = () => setIsSpeaking(false);
     setIsSpeaking(true);
@@ -541,7 +550,7 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
             aria-label="Download or export"
           >
             <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-              ios_share
+              download
             </span>
           </button>
 
