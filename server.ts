@@ -4313,11 +4313,16 @@ async function runGradioTtsAudio(
   endpoint: string,
   payloadData: unknown[],
   fallbackMime: string,
-  timeoutMs: number
+  timeoutMs: number,
+  hfToken?: string
 ): Promise<{ audioDataUrl: string; mimeType: string } | null> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (hfToken) {
+    headers.Authorization = `Bearer ${hfToken}`;
+  }
   const postRes = await fetch(`${spaceBase}/gradio_api/call${endpoint}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ data: payloadData }),
     signal: AbortSignal.timeout(5000),
   });
@@ -4456,14 +4461,16 @@ async function synthesizeVoiceWithHuggingFace(params: {
     );
   }
 
-  if (!isHfZeroGpuInCooldown() && !isBengali) {
+  const hfToken = params.clientHfToken || HF_ACCESS_TOKEN;
+  if (!isHfZeroGpuInCooldown() && !isBengali && hfToken) {
     ttsRacers.push(
       runGradioTtsAudio(
         'https://remsky-kokoro-tts-zero.hf.space',
         '/generate_speech_from_ui',
         [cleanSpeech, [preset.kokoro], safeRate],
         'audio/wav',
-        3200
+        3200,
+        hfToken
       ).then((audio) => {
         if (!audio) throw new Error('kokoro_empty');
         return {
@@ -4502,7 +4509,6 @@ async function synthesizeVoiceWithHuggingFace(params: {
   }
 
   // Tier 3: Hugging Face Inference API (hexgrad/Kokoro-82M / facebook/mms-tts-eng)
-  const hfToken = params.clientHfToken || HF_ACCESS_TOKEN;
   if (hfToken && (!isHfInferenceInCooldown() || Boolean(params.clientHfToken))) {
     try {
       const client = new InferenceClient(hfToken);
@@ -4670,7 +4676,7 @@ app.get('/api/live-voice-status', async (req, res) => {
 });
 
 app.post('/api/live-voice', async (req, res) => {
-  const { messages, audioData, mimeType, transcriptHint, voiceActor, rate, pitch, skipTts } = req.body || {};
+  const { messages, audioData, mimeType, transcriptHint, voiceActor, rate, pitch, skipTts, skipHfChat } = req.body || {};
   const clientHfToken = ((req.headers['x-hf-token'] as string) || '').trim();
 
   try {
@@ -4723,18 +4729,20 @@ app.post('/api/live-voice', async (req, res) => {
       return res.json({ transcript: '', reply: '', noSpeech: true });
     }
 
-    // Tier 1 (Primary): Hugging Face Best Fast Non-Thinking Instruct Models (Llama-3.3-70B / Qwen2.5-72B / Llama-3.1-8B)
+    // Tier 1 (Primary): Hugging Face Best Fast Non-Thinking Instruct Models (skipped immediately when client knows HF Router is unavailable)
     const payloadMessages = [{ role: 'system', content: liveVoiceSystemPrompt }, ...baseMessages];
-    try {
-      const hfRes = await callHuggingFaceFastLiveChat(payloadMessages, clientHfToken);
-      if (hfRes?.content) {
-        aiReply = {
-          content: hfRes.content,
-          modelUsed: hfRes.modelUsed,
-          provider: `Hugging Face (${hfRes.modelUsed})`,
-        };
-      }
-    } catch {}
+    if (!skipHfChat) {
+      try {
+        const hfRes = await callHuggingFaceFastLiveChat(payloadMessages, clientHfToken);
+        if (hfRes?.content) {
+          aiReply = {
+            content: hfRes.content,
+            modelUsed: hfRes.modelUsed,
+            provider: `Hugging Face (${hfRes.modelUsed})`,
+          };
+        }
+      } catch {}
+    }
 
     // Tier 2 (Fast Non-Thinking Failover): Gemini 3.5 Flash Lite
     if (!aiReply && standardAi && !isGeminiModelInCooldown('gemini-3.5-flash-lite')) {
@@ -4819,7 +4827,7 @@ app.post('/api/live-voice', async (req, res) => {
       });
     }
 
-    // Race deep male TTS (Gemini Charon + HF Kokoro/Edge male) with 3600ms ceiling
+    // Race deep male TTS (Gemini Charon + HF Kokoro/Edge male) with 3800ms ceiling
     const ttsRes = await Promise.race([
       synthesizeVoiceWithHuggingFace({
         text: cleanReply,
@@ -4829,7 +4837,7 @@ app.post('/api/live-voice', async (req, res) => {
         clientHfToken,
       }),
       new Promise<{ audioDataUrl: null }>((resolve) =>
-        setTimeout(() => resolve({ audioDataUrl: null }), 3600)
+        setTimeout(() => resolve({ audioDataUrl: null }), 3800)
       ),
     ]);
 

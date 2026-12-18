@@ -144,6 +144,8 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   const srLatestLengthRef = useRef<number>(0);
   const srCarriedPrefixRef = useRef<string>('');
   const listeningStartedAtRef = useRef<number>(0);
+  const starterGraceUsedRef = useRef<boolean>(false);
+  const hfRouterAvailableRef = useRef<boolean>(false);
   const playbackCtxRef = useRef<AudioContext | null>(null);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const subtitleScrollRef = useRef<HTMLDivElement | null>(null);
@@ -842,7 +844,8 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
           voiceActor: 'am_adam',
           rate: genSettings.voiceRate,
           pitch: 0.78,
-          skipTts: true,
+          skipTts: false,
+          skipHfChat: !hfRouterAvailableRef.current,
         }),
         signal: ctrl.signal,
       });
@@ -870,21 +873,10 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
       submittingRef.current = false;
       onAppendTurn?.(userLine, assistantLine);
 
-      const ttsPromise = fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: assistantLine,
-          voiceActor: 'am_adam',
-          rate: genSettings.voiceRate,
-          pitch: 0.78,
-        }),
-        signal: ctrl.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null);
-
-      await playAssistantAudio(assistantLine, ttsPromise);
+      await playAssistantAudio(
+        assistantLine,
+        Promise.resolve({ audioDataUrl: data?.audioDataUrl || null })
+      );
     } catch (err: any) {
       submittingRef.current = false;
       if (err?.name === 'AbortError' || !isActiveRef.current) return;
@@ -925,8 +917,18 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
     silenceTimerRef.current = setTimeout(() => {
       if (!isActiveRef.current || phaseRef.current !== 'listening' || submittingRef.current) return;
       const now = performance.now();
-      if (now - lastVocalRmsTimeRef.current < 300) {
-        scheduleCommitWithVocalGuard(340);
+      if (now - lastVocalRmsTimeRef.current < 550) {
+        scheduleCommitWithVocalGuard(550);
+        return;
+      }
+      const wordsCaptured = transcriptRef.current.trim().split(/\s+/).filter(Boolean).length;
+      if (
+        !starterGraceUsedRef.current &&
+        wordsCaptured <= 2 &&
+        now - listeningStartedAtRef.current < 3200
+      ) {
+        starterGraceUsedRef.current = true;
+        scheduleCommitWithVocalGuard(500);
         return;
       }
       if (transcriptRef.current.trim() || hasDetectedSpeechRef.current) {
@@ -947,6 +949,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
     transcriptRef.current = '';
     audioChunksRef.current = [];
     hasDetectedSpeechRef.current = false;
+    starterGraceUsedRef.current = false;
     lastVocalRmsTimeRef.current = 0;
     listeningStartedAtRef.current = performance.now();
 
@@ -1038,7 +1041,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
                 silenceStart = now;
               } else if (!transcriptRef.current.trim()) {
                 const neededFrames = srSupportedRef.current ? 12 : 6;
-                if (speechFramesTotal >= neededFrames && now - silenceStart > 750) {
+                if (speechFramesTotal >= neededFrames && now - silenceStart > 1450) {
                   commitCapturedSpeech();
                   return;
                 }
@@ -1111,7 +1114,8 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
                   setInterimText(combined);
                   hasDetectedSpeechRef.current = true;
                   lastVocalRmsTimeRef.current = performance.now();
-                  scheduleCommitWithVocalGuard(650);
+                  // Give extra breathing room while interim words are still forming vs finalized clauses
+                  scheduleCommitWithVocalGuard(interim.length > 0 ? 1750 : 1150);
                 }
               };
 
@@ -1180,6 +1184,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
     // and skip WebSocket /live on serverless hosts (e.g. Vercel) where WS upgrades are unavailable
     let useHfPrimary = false;
     let wsAvailable = true;
+    hfRouterAvailableRef.current = false;
     try {
       const statusRes = await fetch('/api/live-voice-status', {
         signal: AbortSignal.timeout(1800),
@@ -1189,6 +1194,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
         if (contentType.includes('application/json')) {
           const statusData = await statusRes.json();
           useHfPrimary = Boolean(statusData?.hfRouterAvailable);
+          hfRouterAvailableRef.current = useHfPrimary;
           if (typeof statusData?.geminiLiveWsAvailable === 'boolean') {
             wsAvailable = statusData.geminiLiveWsAvailable;
           }

@@ -29,6 +29,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       rate: body?.rate,
       pitch: body?.pitch,
       skipTts: Boolean(body?.skipTts),
+      skipHfChat: Boolean(body?.skipHfChat),
       clientHfToken: getHeaderValue(req, 'x-hf-token'),
     });
     sendJson(res, result.status, result.body);

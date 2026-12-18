@@ -3919,11 +3919,16 @@ async function runGradioTtsAudio(
   endpoint: string,
   payloadData: unknown[],
   fallbackMime: string,
-  timeoutMs: number
+  timeoutMs: number,
+  hfToken?: string
 ): Promise<{ audioDataUrl: string; mimeType: string } | null> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (hfToken) {
+    headers.Authorization = `Bearer ${hfToken}`;
+  }
   const postRes = await fetch(`${spaceBase}/gradio_api/call${endpoint}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ data: payloadData }),
     signal: AbortSignal.timeout(5000),
   });
@@ -4060,14 +4065,16 @@ export async function synthesizeVoiceWithHuggingFace(params: {
     );
   }
 
-  if (!isHfZeroGpuInCooldown() && !isBengali) {
+  const hfToken = params.clientHfToken || getHfAccessToken();
+  if (!isHfZeroGpuInCooldown() && !isBengali && hfToken) {
     ttsRacers.push(
       runGradioTtsAudio(
         'https://remsky-kokoro-tts-zero.hf.space',
         '/generate_speech_from_ui',
         [cleanSpeech, [preset.kokoro], safeRate],
         'audio/wav',
-        3200
+        3200,
+        hfToken
       ).then((audio) => {
         if (!audio) throw new Error('kokoro_empty');
         return {
@@ -4105,7 +4112,6 @@ export async function synthesizeVoiceWithHuggingFace(params: {
     // Fall through cleanly
   }
 
-  const hfToken = params.clientHfToken || getHfAccessToken();
   if (hfToken && (!isHfInferenceInCooldown() || Boolean(params.clientHfToken))) {
     try {
       const client = new InferenceClient(hfToken);
@@ -4279,9 +4285,10 @@ export async function handleLiveVoiceRequest(params: {
   rate?: number;
   pitch?: number;
   skipTts?: boolean;
+  skipHfChat?: boolean;
   clientHfToken?: string;
 }): Promise<{ status: number; body: Record<string, any> }> {
-  const { messages, audioData, mimeType, transcriptHint, voiceActor, rate, pitch, skipTts, clientHfToken } = params;
+  const { messages, audioData, mimeType, transcriptHint, voiceActor, rate, pitch, skipTts, skipHfChat, clientHfToken } = params;
   let spokenTranscript = typeof transcriptHint === 'string' ? transcriptHint.trim() : '';
 
   const baseMessages = Array.isArray(messages)
@@ -4330,18 +4337,20 @@ export async function handleLiveVoiceRequest(params: {
     return { status: 200, body: { transcript: '', reply: '', noSpeech: true } };
   }
 
-  // Tier 1 (Primary): Hugging Face Best Fast Non-Thinking Instruct Models (Llama-3.3-70B / Qwen2.5-72B / Llama-3.1-8B)
+  // Tier 1 (Primary): Hugging Face Best Fast Non-Thinking Instruct Models (skipped immediately when client knows HF Router is unavailable)
   const payloadMessages = [{ role: 'system', content: liveVoiceSystemPrompt }, ...baseMessages];
-  try {
-    const hfRes = await callHuggingFaceFastLiveChat(payloadMessages, clientHfToken);
-    if (hfRes?.content) {
-      aiReply = {
-        content: hfRes.content,
-        modelUsed: hfRes.modelUsed,
-        provider: `Hugging Face (${hfRes.modelUsed})`,
-      };
-    }
-  } catch {}
+  if (!skipHfChat) {
+    try {
+      const hfRes = await callHuggingFaceFastLiveChat(payloadMessages, clientHfToken);
+      if (hfRes?.content) {
+        aiReply = {
+          content: hfRes.content,
+          modelUsed: hfRes.modelUsed,
+          provider: `Hugging Face (${hfRes.modelUsed})`,
+        };
+      }
+    } catch {}
+  }
 
   // Tier 2 (Fast Non-Thinking Failover): Gemini 3.5 Flash Lite
   if (!aiReply && standardAi && !isGeminiModelInCooldown('gemini-3.5-flash-lite')) {
@@ -4432,7 +4441,7 @@ export async function handleLiveVoiceRequest(params: {
     };
   }
 
-  // Race deep male TTS (Gemini Charon + HF Kokoro/Edge male) with 3600ms ceiling
+  // Race deep male TTS (Gemini Charon + HF Kokoro/Edge male) with 3800ms ceiling
   const ttsRes = await Promise.race([
     synthesizeVoiceWithHuggingFace({
       text: cleanReply,
@@ -4442,7 +4451,7 @@ export async function handleLiveVoiceRequest(params: {
       clientHfToken,
     }),
     new Promise<{ audioDataUrl: null }>((resolve) =>
-      setTimeout(() => resolve({ audioDataUrl: null }), 3600)
+      setTimeout(() => resolve({ audioDataUrl: null }), 3800)
     ),
   ]);
 
