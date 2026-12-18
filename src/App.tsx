@@ -3599,12 +3599,23 @@ export default function App() {
           {showUploadMenu && (
             <motion.div 
               id="upload-menu" 
-              initial={{ opacity: 0, y: 8, scale: 0.96 }}
+              initial={{ opacity: 0, y: 6, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 6, scale: 0.97 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute left-0 bottom-16 sm:bottom-20 bg-[#252525] rounded-2xl p-1.5 shadow-2xl z-30 w-52 border border-white/10 origin-bottom-left"
+              exit={{ opacity: 0, y: 4, scale: 0.97 }}
+              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+              className="absolute left-0 bottom-14 sm:bottom-16 bg-[#252525] rounded-2xl p-1 shadow-2xl z-30 w-48 border border-white/10 origin-bottom-left"
             >
+              <button 
+                id="upload-file-btn" 
+                onClick={() => {
+                  docFileInputRef.current?.click();
+                  setShowUploadMenu(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px] text-[#9e9e9e]">upload_file</span>
+                <span>Upload file</span>
+              </button>
               <button 
                 id="upload-media-btn" 
                 onClick={() => {
@@ -3613,19 +3624,8 @@ export default function App() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
               >
-                <span className="material-symbols-outlined text-[18px] text-[#9e9e9e]">perm_media</span>
-                <span>Photos, Videos & Audio</span>
-              </button>
-              <button 
-                id="upload-doc-btn" 
-                onClick={() => {
-                  docFileInputRef.current?.click();
-                  setShowUploadMenu(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[18px] text-[#9e9e9e]">upload_file</span>
-                <span>Upload files</span>
+                <span className="material-symbols-outlined text-[18px] text-sky-400">perm_media</span>
+                <span>Photo & video</span>
               </button>
             </motion.div>
           )}
