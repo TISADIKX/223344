@@ -139,6 +139,11 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   const rafRef = useRef<number | null>(null);
   const monitorRafRef = useRef<number | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const srMinResultIndexRef = useRef<number>(0);
+  const srLatestLengthRef = useRef<number>(0);
+  const srCarriedPrefixRef = useRef<string>('');
+  const listeningStartedAtRef = useRef<number>(0);
   const playbackCtxRef = useRef<AudioContext | null>(null);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const subtitleScrollRef = useRef<HTMLDivElement | null>(null);
@@ -220,7 +225,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
     }
   };
 
-  const stopCaptureOnly = () => {
+  const pauseTurnCapture = () => {
     if (monitorRafRef.current !== null) {
       cancelAnimationFrame(monitorRafRef.current);
       monitorRafRef.current = null;
@@ -229,6 +234,19 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    srMinResultIndexRef.current = srLatestLengthRef.current;
+    srCarriedPrefixRef.current = '';
+  };
+
+  const stopCaptureOnly = () => {
+    pauseTurnCapture();
     if (scriptProcessorRef.current) {
       try {
         scriptProcessorRef.current.onaudioprocess = null;
@@ -249,12 +267,10 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
       } catch {}
       speechRecRef.current = null;
     }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {}
-    }
-    mediaRecorderRef.current = null;
+    srMinResultIndexRef.current = 0;
+    srLatestLengthRef.current = 0;
+    srCarriedPrefixRef.current = '';
+    analyserRef.current = null;
     if (audioContextRef.current) {
       audioContextRef.current.close().catch(() => {});
       audioContextRef.current = null;
@@ -789,7 +805,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   const submitVoiceTurn = async (params: { transcriptHint?: string; audioBlob?: Blob | null; mimeType?: string }) => {
     if (!isActiveRef.current || submittingRef.current) return;
     submittingRef.current = true;
-    stopCaptureOnly();
+    pauseTurnCapture();
     setPhaseSync('replying');
     setErrorText(null);
 
@@ -922,7 +938,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   const startHttpListeningCycle = async () => {
     if (!isActiveRef.current || submittingRef.current) return;
     stopPlayback();
-    stopCaptureOnly();
+    pauseTurnCapture();
 
     setErrorText(null);
     setInterimText('');
@@ -932,6 +948,7 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
     audioChunksRef.current = [];
     hasDetectedSpeechRef.current = false;
     lastVocalRmsTimeRef.current = 0;
+    listeningStartedAtRef.current = performance.now();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setErrorText('Microphone unavailable.');
@@ -939,30 +956,48 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      if (!isActiveRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
+      // Acquire microphone stream ONCE and keep tracks live until the user closes Live Voice
+      let stream = mediaStreamRef.current;
+      const hasLiveTrack = Boolean(
+        stream && stream.getAudioTracks().some((t) => t.readyState === 'live')
+      );
+      if (!hasLiveTrack) {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        if (!isActiveRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        mediaStreamRef.current = stream;
       }
 
-      mediaStreamRef.current = stream;
+      const activeStream = stream!;
+      activeStream.getAudioTracks().forEach((t) => {
+        t.enabled = true;
+      });
       setPhaseSync('listening');
 
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
-          const ctx = new AudioCtx();
+          let ctx = audioContextRef.current;
+          let analyser = analyserRef.current;
+          if (!ctx || ctx.state === 'closed' || !analyser) {
+            ctx = new AudioCtx();
+            audioContextRef.current = ctx;
+            const source = ctx.createMediaStreamSource(activeStream);
+            analyser = ctx.createAnalyser();
+            analyser.fftSize = 512;
+            source.connect(analyser);
+            analyserRef.current = analyser;
+          }
           if (ctx.state === 'suspended') {
             void ctx.resume().catch(() => {});
           }
-          audioContextRef.current = ctx;
-          const source = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 512;
-          source.connect(analyser);
-          const dataArray = new Uint8Array(analyser.fftSize);
+
+          const activeAnalyser = analyser;
+          const dataArray = new Uint8Array(activeAnalyser.fftSize);
 
           let noiseFloor = 0.012;
           let speechFramesTotal = 0;
@@ -973,14 +1008,18 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
               monitorRafRef.current = null;
               return;
             }
-            analyser.getByteTimeDomainData(dataArray);
+            const now = performance.now();
+            if (now - listeningStartedAtRef.current < 220) {
+              monitorRafRef.current = requestAnimationFrame(monitor);
+              return;
+            }
+            activeAnalyser.getByteTimeDomainData(dataArray);
             let sum = 0;
             for (let i = 0; i < dataArray.length; i++) {
               const v = (dataArray[i] - 128) / 128;
               sum += v * v;
             }
             const rms = Math.sqrt(sum / dataArray.length);
-            const now = performance.now();
 
             if (rms < 0.03) {
               noiseFloor = noiseFloor * 0.92 + rms * 0.08;
@@ -1015,71 +1054,101 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
         const SpeechRecCtor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
         if (typeof SpeechRecCtor === 'function') {
           srSupportedRef.current = true;
-          let carriedPrefix = '';
-          let fatalErrorCount = 0;
+          srMinResultIndexRef.current = srLatestLengthRef.current;
+          srCarriedPrefixRef.current = '';
 
-          const launchRecognition = () => {
-            if (!isActiveRef.current || phaseRef.current !== 'listening' || submittingRef.current) return;
-            const sr = new SpeechRecCtor();
-            sr.continuous = true;
-            sr.interimResults = true;
-            sr.maxAlternatives = 1;
-            const recentText = historyRef.current
-              .slice(-3)
-              .map((m) => m.content || m.voiceTranscript || '')
-              .join(' ');
-            const hasBengaliHistory = /[\u0980-\u09FF]/.test(recentText);
-            sr.lang = hasBengaliHistory ? 'bn-BD' : navigator.language || 'en-US';
-            let finalizedInSession = '';
+          // Only launch SpeechRecognition if not already running continuously
+          if (!speechRecRef.current) {
+            let fatalErrorCount = 0;
 
-            sr.onresult = (event: any) => {
-              fatalErrorCount = 0;
-              let interim = '';
-              for (let i = event.resultIndex; i < event.results.length; i++) {
-                const piece = event.results[i]?.[0]?.transcript || '';
-                if (event.results[i].isFinal) {
-                  finalizedInSession = `${finalizedInSession} ${piece}`.trim();
+            const launchRecognition = () => {
+              if (!isActiveRef.current) return;
+              const sr = new SpeechRecCtor();
+              sr.continuous = true;
+              sr.interimResults = true;
+              sr.maxAlternatives = 1;
+              const recentText = historyRef.current
+                .slice(-3)
+                .map((m) => m.content || m.voiceTranscript || '')
+                .join(' ');
+              const hasBengaliHistory = /[\u0980-\u09FF]/.test(recentText);
+              sr.lang = hasBengaliHistory ? 'bn-BD' : navigator.language || 'en-US';
+              srMinResultIndexRef.current = 0;
+              srLatestLengthRef.current = 0;
+
+              sr.onresult = (event: any) => {
+                fatalErrorCount = 0;
+                srLatestLengthRef.current = event.results.length;
+
+                // Keep recognizer alive during AI reply/speaking, simply skip echo results
+                if (!isActiveRef.current || phaseRef.current !== 'listening' || submittingRef.current) {
+                  srMinResultIndexRef.current = event.results.length;
+                  srCarriedPrefixRef.current = '';
+                  return;
+                }
+                if (performance.now() - listeningStartedAtRef.current < 200) {
+                  srMinResultIndexRef.current = event.results.length;
+                  return;
+                }
+
+                let finalizedInTurn = '';
+                let interim = '';
+                const startIdx = Math.max(0, srMinResultIndexRef.current);
+                for (let i = startIdx; i < event.results.length; i++) {
+                  const piece = event.results[i]?.[0]?.transcript || '';
+                  if (event.results[i].isFinal) {
+                    finalizedInTurn = `${finalizedInTurn} ${piece}`.trim();
+                  } else {
+                    interim = `${interim} ${piece}`.trim();
+                  }
+                }
+                const combined = [srCarriedPrefixRef.current, finalizedInTurn, interim]
+                  .filter(Boolean)
+                  .join(' ')
+                  .trim();
+                if (combined) {
+                  transcriptRef.current = combined;
+                  setInterimText(combined);
+                  hasDetectedSpeechRef.current = true;
+                  lastVocalRmsTimeRef.current = performance.now();
+                  scheduleCommitWithVocalGuard(650);
+                }
+              };
+
+              sr.onend = () => {
+                if (speechRecRef.current === sr) {
+                  speechRecRef.current = null;
+                }
+                if (!isActiveRef.current || !srSupportedRef.current) return;
+                if (phaseRef.current === 'listening' && !submittingRef.current) {
+                  srCarriedPrefixRef.current = transcriptRef.current.trim();
                 } else {
-                  interim = `${interim} ${piece}`.trim();
+                  srCarriedPrefixRef.current = '';
                 }
-              }
-              const combined = [carriedPrefix, finalizedInSession, interim].filter(Boolean).join(' ').trim();
-              if (combined) {
-                transcriptRef.current = combined;
-                setInterimText(combined);
-                hasDetectedSpeechRef.current = true;
-                lastVocalRmsTimeRef.current = performance.now();
-                scheduleCommitWithVocalGuard(650);
-              }
+                setTimeout(() => {
+                  if (isActiveRef.current && srSupportedRef.current && !speechRecRef.current) {
+                    try {
+                      launchRecognition();
+                    } catch {}
+                  }
+                }, 120);
+              };
+
+              sr.onerror = (ev: any) => {
+                if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed' || ev?.error === 'network') {
+                  fatalErrorCount++;
+                  if (fatalErrorCount >= 2 || ev?.error !== 'network') {
+                    srSupportedRef.current = false;
+                  }
+                }
+              };
+
+              sr.start();
+              speechRecRef.current = sr;
             };
 
-            sr.onend = () => {
-              if (!isActiveRef.current || phaseRef.current !== 'listening' || submittingRef.current) return;
-              if (!srSupportedRef.current) return;
-              carriedPrefix = transcriptRef.current.trim();
-              setTimeout(() => {
-                if (isActiveRef.current && phaseRef.current === 'listening' && !submittingRef.current && srSupportedRef.current) {
-                  try {
-                    launchRecognition();
-                  } catch {}
-                }
-              }, 100);
-            };
-
-            sr.onerror = (ev: any) => {
-              if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed' || ev?.error === 'network') {
-                fatalErrorCount++;
-                if (fatalErrorCount >= 2 || ev?.error !== 'network') {
-                  srSupportedRef.current = false;
-                }
-              }
-            };
-
-            sr.start();
-            speechRecRef.current = sr;
-          };
-
-          launchRecognition();
+            launchRecognition();
+          }
         } else {
           srSupportedRef.current = false;
         }
@@ -1090,7 +1159,9 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
       if (typeof MediaRecorder !== 'undefined') {
         const mimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
         const chosenMime = mimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-        const rec = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+        const rec = chosenMime
+          ? new MediaRecorder(activeStream, { mimeType: chosenMime })
+          : new MediaRecorder(activeStream);
         rec.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
         };
