@@ -3142,7 +3142,7 @@ function probeVideoTiming(filePath: string): Promise<{
       { timeout: 5000 },
       (err, stdout) => {
         if (err || !stdout) {
-          resolve({ rawDuration: 5.0625, nbFrames: 81, rawFps: 16 });
+          resolve({ rawDuration: 2.5, nbFrames: 0, rawFps: 16 });
           return;
         }
         try {
@@ -3163,11 +3163,11 @@ function probeVideoTiming(filePath: string): Promise<{
           const rawDuration =
             (Number.isFinite(streamDur) && streamDur > 0.2 ? streamDur : 0) ||
             (Number.isFinite(formatDur) && formatDur > 0.2 ? formatDur : 0) ||
-            (nbFrames > 0 && rawFps > 0 ? nbFrames / rawFps : 5.0625);
+            (nbFrames > 0 && rawFps > 0 ? nbFrames / rawFps : 2.5);
 
           resolve({ rawDuration, nbFrames, rawFps });
         } catch {
-          resolve({ rawDuration: 5.0625, nbFrames: 81, rawFps: 16 });
+          resolve({ rawDuration: 2.5, nbFrames: 0, rawFps: 16 });
         }
       }
     );
@@ -3253,27 +3253,27 @@ async function masterWanVideoSmooth(
     onProgress?.(78);
 
     // Forward-only mastering: never reverse or boomerang/ping-pong frames.
-    let outDuration = safeTargetSeconds;
+    // Always output the exact full safeTargetSeconds (e.g. 5.00s) by gentle slow-down + cloning the final frame forward to -frames:v / -t.
+    const outDuration = safeTargetSeconds;
     let filterComplexArgs: string[];
     if (safeRawDur >= safeTargetSeconds - 0.15) {
-      // Source clip already covers targetSeconds: smooth 30fps interpolation + Lanczos upscale/crop + exact trim
+      // Source clip already covers targetSeconds: smooth 30fps interpolation + Lanczos upscale/crop + safety tail clone + exact trim
       filterComplexArgs = [
         '-vf',
         `framerate=fps=${targetFps}:interp_start=0:interp_end=255:scene=8.2,` +
           `scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},` +
-          `unsharp=5:5:${unsharpStrength}:5:5:0.0,format=yuv420p`,
+          `unsharp=5:5:${unsharpStrength}:5:5:0.0,tpad=stop_mode=clone:stop=-1,format=yuv420p`,
       ];
     } else {
-      // Strictly forward slow-motion alignment capped at 2.2x so short clips play smoothly up to max 5s without reversing
+      // Strictly forward slow-motion alignment capped at 2.2x + forward final-frame hold to exact safeTargetSeconds (e.g. 5s)
       const maxPtsScale = 2.2;
       const ptsScale = Math.min(maxPtsScale, safeTargetSeconds / safeRawDur);
-      outDuration = Math.min(safeTargetSeconds, Number((safeRawDur * ptsScale).toFixed(2)));
       filterComplexArgs = [
         '-vf',
         `setpts=${ptsScale.toFixed(5)}*PTS,` +
           `framerate=fps=${targetFps}:interp_start=0:interp_end=255:scene=8.2,` +
           `scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},` +
-          `unsharp=5:5:${unsharpStrength}:5:5:0.0,format=yuv420p`,
+          `unsharp=5:5:${unsharpStrength}:5:5:0.0,tpad=stop_mode=clone:stop=-1,format=yuv420p`,
       ];
     }
     const targetFrames = Math.max(30, Math.round(outDuration * targetFps));
@@ -3343,15 +3343,12 @@ async function masterWanVideoSmooth(
         safeRawDur >= safeTargetSeconds - 0.15
           ? 1.0
           : Math.min(2.2, safeTargetSeconds / safeRawDur);
-      const fallbackDuration = Math.min(
-        safeTargetSeconds,
-        Number((safeRawDur * ptsScale).toFixed(2))
-      );
+      const fallbackDuration = safeTargetSeconds;
       const fallbackFrames = Math.max(30, Math.round(fallbackDuration * targetFps));
       const vfFilter =
         ptsScale > 1.02
-          ? `setpts=${ptsScale.toFixed(5)}*PTS,fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},format=yuv420p`
-          : `fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},format=yuv420p`;
+          ? `setpts=${ptsScale.toFixed(5)}*PTS,fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},tpad=stop_mode=clone:stop=-1,format=yuv420p`
+          : `fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},tpad=stop_mode=clone:stop=-1,format=yuv420p`;
       const fallbackArgs = [
         '-y',
         '-hide_banner',

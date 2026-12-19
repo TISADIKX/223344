@@ -604,6 +604,241 @@ function getTargetVideoDimensions(
   return table[aspectRatio][quality];
 }
 
+function readEbmlVint(bytes: Uint8Array, offset: number, keepMarker: boolean): {
+  value: number;
+  length: number;
+  unknown: boolean;
+} | null {
+  if (offset >= bytes.length) return null;
+  const first = bytes[offset];
+  if (first === 0) return null;
+  let mask = 0x80;
+  let length = 1;
+  while (length <= 8 && (first & mask) === 0) {
+    mask >>= 1;
+    length += 1;
+  }
+  if (length > 8 || offset + length > bytes.length) return null;
+
+  let value = keepMarker ? first : first & (mask - 1);
+  let allOnes = (first & (mask - 1)) === mask - 1;
+  for (let i = 1; i < length; i++) {
+    const b = bytes[offset + i];
+    value = value * 256 + b;
+    if (b !== 0xff) allOnes = false;
+  }
+  return { value, length, unknown: !keepMarker && allOnes };
+}
+
+function encodeEbmlSizeVint(size: number, fixedLength?: number): Uint8Array {
+  let length = fixedLength || 1;
+  if (!fixedLength) {
+    while (length < 8 && size >= Math.pow(2, 7 * length) - 1) {
+      length += 1;
+    }
+  }
+  const out = new Uint8Array(length);
+  let rem = size;
+  for (let i = length - 1; i > 0; i--) {
+    out[i] = rem % 256;
+    rem = Math.floor(rem / 256);
+  }
+  out[0] = (1 << (8 - length)) | rem;
+  return out;
+}
+
+/**
+ * Patches or inserts the EBML Duration float element (0x4489) in a WebM blob's Info section
+ * so Chrome/Android/Firefox display the exact duration (e.g. 0:05) instead of 0:00 / Infinity.
+ */
+async function fixWebmDurationBlob(blob: Blob, durationMs: number): Promise<Blob> {
+  if (!blob || blob.size < 64 || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return blob;
+  }
+  try {
+    const buffer = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    // Verify EBML magic bytes: 1A 45 DF A3
+    if (bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) {
+      return blob;
+    }
+
+    // Locate Segment (0x18538067)
+    let pos = 0;
+    const ebmlId = readEbmlVint(bytes, pos, true);
+    if (!ebmlId) return blob;
+    pos += ebmlId.length;
+    const ebmlSize = readEbmlVint(bytes, pos, false);
+    if (!ebmlSize || ebmlSize.unknown) return blob;
+    pos += ebmlSize.length + ebmlSize.value;
+
+    const segStart = pos;
+    if (segStart + 5 >= bytes.length) return blob;
+    const segId = readEbmlVint(bytes, segStart, true);
+    if (!segId || segId.value !== 0x18538067) return blob;
+    const segSizeOffset = segStart + segId.length;
+    const segSize = readEbmlVint(bytes, segSizeOffset, false);
+    if (!segSize) return blob;
+    const segDataStart = segSizeOffset + segSize.length;
+
+    // Top-level Segment element IDs that bound an unknown-size Info section
+    const topLevelIds = new Set([
+      0x114d9b74, // SeekHead
+      0x1549a966, // Info
+      0x1654ae6b, // Tracks
+      0x1f43b675, // Cluster
+      0x1c53bb6b, // Cues
+      0x1254c367, // Tags
+      0x1941a469, // Attachments
+      0x1043a770, // Chapters
+    ]);
+
+    let infoOffset = -1;
+    let infoSizeOffset = -1;
+    let infoSizeLen = 0;
+    let infoSizeUnknown = false;
+    let infoDataStart = -1;
+    let infoDataEnd = -1;
+
+    let scan = segDataStart;
+    const scanLimit = Math.min(bytes.length, segDataStart + 65536);
+    while (scan < scanLimit) {
+      const elId = readEbmlVint(bytes, scan, true);
+      if (!elId) break;
+      const elSizeOff = scan + elId.length;
+      const elSize = readEbmlVint(bytes, elSizeOff, false);
+      if (!elSize) break;
+      const elDataStart = elSizeOff + elSize.length;
+
+      if (elId.value === 0x1549a966) {
+        infoOffset = scan;
+        infoSizeOffset = elSizeOff;
+        infoSizeLen = elSize.length;
+        infoSizeUnknown = elSize.unknown;
+        infoDataStart = elDataStart;
+        if (elSize.unknown) {
+          let endPos = elDataStart;
+          while (endPos < Math.min(bytes.length, elDataStart + 16384)) {
+            if (endPos + 4 <= bytes.length) {
+              const maybeId =
+                ((bytes[endPos] << 24) >>> 0) +
+                (bytes[endPos + 1] << 16) +
+                (bytes[endPos + 2] << 8) +
+                bytes[endPos + 3];
+              if (topLevelIds.has(maybeId) && maybeId !== 0x1549a966) {
+                break;
+              }
+            }
+            endPos += 1;
+          }
+          infoDataEnd = endPos;
+        } else {
+          infoDataEnd = Math.min(bytes.length, elDataStart + elSize.value);
+        }
+        break;
+      }
+
+      if (elSize.unknown || elId.value === 0x1f43b675) break;
+      scan = elDataStart + elSize.value;
+    }
+
+    if (infoOffset < 0 || infoDataStart < 0 || infoDataEnd <= infoDataStart) {
+      return blob;
+    }
+
+    // Parse Info children for TimecodeScale (0x2AD7B1) and existing Duration (0x4489)
+    let timecodeScale = 1_000_000;
+    let durationDataOffset = -1;
+    let durationDataLen = 0;
+    let child = infoDataStart;
+    while (child < infoDataEnd) {
+      const cId = readEbmlVint(bytes, child, true);
+      if (!cId) break;
+      const cSizeOff = child + cId.length;
+      const cSize = readEbmlVint(bytes, cSizeOff, false);
+      if (!cSize || cSize.unknown) break;
+      const cDataStart = cSizeOff + cSize.length;
+      const cDataEnd = Math.min(infoDataEnd, cDataStart + cSize.value);
+      if (cId.value === 0x2ad7b1 && cDataEnd > cDataStart) {
+        let scaleVal = 0;
+        for (let i = cDataStart; i < cDataEnd; i++) {
+          scaleVal = scaleVal * 256 + bytes[i];
+        }
+        if (scaleVal > 0) timecodeScale = scaleVal;
+      } else if (cId.value === 0x4489) {
+        durationDataOffset = cDataStart;
+        durationDataLen = cDataEnd - cDataStart;
+      }
+      child = cDataEnd;
+    }
+
+    const scaledDuration = (durationMs * 1_000_000) / timecodeScale;
+
+    // Fast path: overwrite existing Duration element in place (no byte shifts)
+    if (durationDataOffset >= 0 && (durationDataLen === 8 || durationDataLen === 4)) {
+      const view = new DataView(buffer);
+      if (durationDataLen === 8) {
+        view.setFloat64(durationDataOffset, scaledDuration, false);
+      } else {
+        view.setFloat32(durationDataOffset, scaledDuration, false);
+      }
+      return new Blob([buffer], { type: blob.type || 'video/webm' });
+    }
+
+    // Insert new 8-byte float64 Duration element: ID 44 89, Size 88 (8 bytes), Value float64 BE
+    const durEl = new Uint8Array(11);
+    durEl[0] = 0x44;
+    durEl[1] = 0x89;
+    durEl[2] = 0x88;
+    new DataView(durEl.buffer).setFloat64(3, scaledDuration, false);
+
+    const oldInfoPayload = bytes.subarray(infoDataStart, infoDataEnd);
+    const newInfoPayload = new Uint8Array(oldInfoPayload.length + durEl.length);
+    newInfoPayload.set(oldInfoPayload, 0);
+    newInfoPayload.set(durEl, oldInfoPayload.length);
+
+    const newInfoSizeVint = infoSizeUnknown
+      ? encodeEbmlSizeVint(newInfoPayload.length, infoSizeLen)
+      : encodeEbmlSizeVint(newInfoPayload.length);
+
+    const oldHeaderLen = infoSizeLen;
+    const delta = newInfoSizeVint.length - oldHeaderLen + durEl.length;
+
+    const beforeInfo = bytes.subarray(0, infoSizeOffset).slice();
+    if (!segSize.unknown && segSizeOffset < infoSizeOffset) {
+      const updatedSegSize = segSize.value + delta;
+      if (updatedSegSize < Math.pow(2, 7 * segSize.length) - 1) {
+        const updatedSegVint = encodeEbmlSizeVint(updatedSegSize, segSize.length);
+        beforeInfo.set(updatedSegVint, segSizeOffset);
+      } else {
+        // Fallback to unknown Segment size if VINT width overflows
+        const unknownSeg = new Uint8Array([0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        if (segSize.length === 8) {
+          beforeInfo.set(unknownSeg, segSizeOffset);
+        }
+      }
+    }
+
+    const afterInfo = bytes.subarray(infoDataEnd);
+    const merged = new Uint8Array(
+      beforeInfo.length + newInfoSizeVint.length + newInfoPayload.length + afterInfo.length
+    );
+    let writePos = 0;
+    merged.set(beforeInfo, writePos);
+    writePos += beforeInfo.length;
+    merged.set(newInfoSizeVint, writePos);
+    writePos += newInfoSizeVint.length;
+    merged.set(newInfoPayload, writePos);
+    writePos += newInfoPayload.length;
+    merged.set(afterInfo, writePos);
+    return new Blob([merged.buffer], {
+      type: blob.type || 'video/webm',
+    });
+  } catch {
+    return blob;
+  }
+}
+
 async function recordCanvasWithFallbackCodecs(
   canvas: HTMLCanvasElement,
   durationMs: number,
@@ -620,7 +855,8 @@ async function recordCanvasWithFallbackCodecs(
     return null;
   }
 
-  // Prefer VP8/VP9 WebM before MP4 because avc1.42E01E (Level 3.0) rejects 720p/1080p on Chrome
+  // Prefer VP8/VP9 WebM (reliably supported at 480p-1080p on Chrome/Android/Firefox),
+  // then patch its EBML Duration header so the player always displays the real length (e.g. 0:05).
   const mimeCandidates = [
     'video/webm;codecs=vp8',
     'video/webm;codecs=vp9',
@@ -630,10 +866,12 @@ async function recordCanvasWithFallbackCodecs(
   ].filter((m) => m === '' || MediaRecorder.isTypeSupported(m));
 
   const bps = quality === '1080p' ? 5_500_000 : quality === '720p' ? 3_500_000 : 1_800_000;
+  const targetMs = Math.max(1000, Math.min(5000, Math.round(durationMs)));
 
   for (const mimeType of mimeCandidates) {
     let stream: MediaStream | null = null;
     try {
+      renderAtElapsed(0);
       stream = canvas.captureStream(fps);
       const options: MediaRecorderOptions = mimeType
         ? { mimeType, videoBitsPerSecond: bps }
@@ -661,18 +899,19 @@ async function recordCanvasWithFallbackCodecs(
         recorder.onerror = () => reject(new Error('MediaRecorder error'));
       });
 
-      renderAtElapsed(0);
       recorder.start(250);
 
       const startWall = performance.now();
+      let recordedElapsedMs = targetMs;
       await new Promise<void>((resolve) => {
         let timerId: ReturnType<typeof setTimeout> | null = null;
         let rafId = 0;
         let finished = false;
 
-        const finishLoop = () => {
+        const finishLoop = (elapsed: number) => {
           if (finished) return;
           finished = true;
+          recordedElapsedMs = Math.max(targetMs, Math.round(elapsed));
           if (timerId) clearTimeout(timerId);
           if (rafId) cancelAnimationFrame(rafId);
           resolve();
@@ -681,42 +920,55 @@ async function recordCanvasWithFallbackCodecs(
         const step = () => {
           if (finished) return;
           const elapsed = performance.now() - startWall;
-          const clampedElapsed = Math.min(durationMs, Math.max(0, elapsed));
+          const clampedElapsed = Math.min(targetMs, Math.max(0, elapsed));
           renderAtElapsed(clampedElapsed);
-          const ratio = durationMs > 0 ? clampedElapsed / durationMs : 1;
+          const ratio = clampedElapsed / targetMs;
           onProgress?.(Math.min(99, Math.round(progressStart + ratio * (99 - progressStart))));
-          if (elapsed >= durationMs) {
-            finishLoop();
+          if (elapsed >= targetMs) {
+            finishLoop(elapsed);
             return;
           }
           rafId = requestAnimationFrame(step);
         };
 
-        // Heartbeat fallback timer in case background throttling pauses requestAnimationFrame
+        // Heartbeat fallback timer keeps frames advancing even when requestAnimationFrame is throttled
         const bgTick = () => {
           if (finished) return;
           const elapsed = performance.now() - startWall;
-          if (elapsed >= durationMs) {
-            renderAtElapsed(durationMs);
-            finishLoop();
+          const clampedElapsed = Math.min(targetMs, Math.max(0, elapsed));
+          renderAtElapsed(clampedElapsed);
+          const ratio = clampedElapsed / targetMs;
+          onProgress?.(Math.min(99, Math.round(progressStart + ratio * (99 - progressStart))));
+          if (elapsed >= targetMs) {
+            finishLoop(elapsed);
             return;
           }
-          timerId = setTimeout(bgTick, 120);
+          timerId = setTimeout(bgTick, 80);
         };
 
         rafId = requestAnimationFrame(step);
-        timerId = setTimeout(bgTick, 120);
+        timerId = setTimeout(bgTick, 80);
       });
 
+      // Give the encoder one brief frame tick to flush the final drawn frame at targetMs
+      await new Promise((r) => setTimeout(r, 60));
+
       if (recorder.state !== 'inactive') {
+        try {
+          recorder.requestData();
+        } catch {}
         recorder.stop();
       }
 
-      const outBlob = await recordedPromise;
+      const rawBlob = await recordedPromise;
       stream.getTracks().forEach((t) => t.stop());
 
-      if (outBlob.size >= 4000) {
-        return outBlob;
+      if (rawBlob.size >= 4000) {
+        const finalDurationMs = Math.min(5000, Math.max(1000, recordedElapsedMs));
+        if (rawBlob.type.includes('webm') || !rawBlob.type.includes('mp4')) {
+          return await fixWebmDurationBlob(rawBlob, finalDurationMs);
+        }
+        return rawBlob;
       }
     } catch {
       try {
@@ -739,20 +991,28 @@ export async function conformVideoToSettingsInBrowser(
   if (!videoUrl) return null;
 
   let sourceBlobUrl: string | null = null;
+  let sourceBlob: Blob | null = null;
   let shouldRevokeSource = false;
   let videoEl: HTMLVideoElement | null = null;
 
   try {
     if (videoUrl.startsWith('blob:') || videoUrl.startsWith('data:')) {
       sourceBlobUrl = videoUrl;
+      try {
+        const bRes = await fetch(videoUrl);
+        if (bRes.ok) sourceBlob = await bRes.blob();
+      } catch {}
     } else {
       const res = await fetch(videoUrl, { signal: AbortSignal.timeout(30000) });
       if (!res.ok) return null;
       const blob = await res.blob();
       if (blob.size < 4000) return null;
+      sourceBlob = blob;
       sourceBlobUrl = URL.createObjectURL(blob);
       shouldRevokeSource = true;
     }
+
+    const safeTargetDuration = Math.min(5, Math.max(1, Number(targetDuration) || 5));
 
     const video = document.createElement('video');
     videoEl = video;
@@ -783,20 +1043,39 @@ export async function conformVideoToSettingsInBrowser(
       };
     });
 
-    const safeTargetDuration = Math.min(5, Math.max(1, Number(targetDuration) || 5));
-    const rawDuration = Number.isFinite(video.duration) && video.duration > 0.2 ? video.duration : 0;
+    let rawDuration =
+      Number.isFinite(video.duration) && video.duration > 0.2 ? video.duration : 0;
+
+    // Resolve Chromium Infinity duration on un-indexed WebM blobs before deciding whether to re-encode
+    if (video.duration === Infinity && sourceBlob && sourceBlob.type.includes('webm')) {
+      const patched = await fixWebmDurationBlob(sourceBlob, safeTargetDuration * 1000);
+      const patchedUrl = URL.createObjectURL(patched);
+      if (shouldRevokeSource && sourceBlobUrl) URL.revokeObjectURL(sourceBlobUrl);
+      sourceBlobUrl = patchedUrl;
+      shouldRevokeSource = true;
+      rawDuration = safeTargetDuration;
+      if (serverMastered) {
+        shouldRevokeSource = false;
+        onProgress?.(99);
+        return sourceBlobUrl;
+      }
+    }
+
     const vw = video.videoWidth || 0;
     const vh = video.videoHeight || 0;
     const [outW, outH] = getTargetVideoDimensions(aspectRatio, quality);
     const targetRatio = outW / outH;
     const actualRatio = vw > 0 && vh > 0 ? vw / vh : targetRatio;
-    const durationWithinLimit = rawDuration > 0 && rawDuration <= safeTargetDuration + 0.35;
-    const durationMatches = rawDuration > 0 && Math.abs(rawDuration - safeTargetDuration) <= 0.45;
+    const hasFiniteDuration = Number.isFinite(rawDuration) && rawDuration > 0.2;
+    const durationCoversTarget =
+      hasFiniteDuration &&
+      rawDuration >= safeTargetDuration - 0.35 &&
+      rawDuration <= safeTargetDuration + 0.4;
     const aspectMatches = Math.abs(actualRatio - targetRatio) <= 0.06;
     const qualityMatches = vw >= outW * 0.9 && vh >= outH * 0.9;
 
-    // Return immediately when server already mastered a valid forward-only <= 5s clip, or specs match
-    if ((serverMastered && durationWithinLimit) || (durationMatches && aspectMatches && qualityMatches)) {
+    // Only skip re-encoding when the clip has a real, finite duration matching targetDuration (never 0s/Infinity!)
+    if ((serverMastered && durationCoversTarget) || (durationCoversTarget && aspectMatches && qualityMatches)) {
       shouldRevokeSource = false;
       onProgress?.(99);
       return sourceBlobUrl;
@@ -839,29 +1118,38 @@ export async function conformVideoToSettingsInBrowser(
       };
     });
 
-    // Forward-only playback: never reverse or ping-pong frames. Gently slow down short clips (min 0.5x) up to safeTargetDuration (max 5s).
+    // Forward-only mastering to the FULL safeTargetDuration (e.g. 5s):
+    // smoothly slow down short clips (min 0.5x), then gently hold the final frame forward (never reverse/ping-pong!)
     let playbackRate = 1.0;
-    let finalDurationSec = safeTargetDuration;
     if (rawDuration > 0.25 && rawDuration < safeTargetDuration - 0.15) {
       const idealRate = rawDuration / safeTargetDuration;
       playbackRate = Math.max(0.5, Math.min(1.0, idealRate));
-      finalDurationSec = Math.min(safeTargetDuration, rawDuration / playbackRate);
     }
 
     video.playbackRate = playbackRate;
     video.loop = false;
+
+    // Pre-draw frame 0 so the canvas is never blank if playback takes a moment to start
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      drawCoverSource(video, video.videoWidth, video.videoHeight, ctx, outW, outH);
+    }
     await video.play().catch(() => {});
 
-    const targetMs = Math.round(finalDurationSec * 1000);
+    const targetMs = Math.round(safeTargetDuration * 1000);
+    let lastGoodFrameDrawn = video.videoWidth > 0 && video.videoHeight > 0;
     const outBlob = await recordCanvasWithFallbackCodecs(
       canvas,
       targetMs,
       30,
       quality,
       () => {
-        const srcW = video.videoWidth || outW;
-        const srcH = video.videoHeight || outH;
-        drawCoverSource(video, srcW, srcH, ctx, outW, outH);
+        if (!video.ended && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+          drawCoverSource(video, video.videoWidth, video.videoHeight, ctx, outW, outH);
+          lastGoodFrameDrawn = true;
+        } else if (!lastGoodFrameDrawn && video.videoWidth > 0 && video.videoHeight > 0) {
+          drawCoverSource(video, video.videoWidth, video.videoHeight, ctx, outW, outH);
+          lastGoodFrameDrawn = true;
+        }
       },
       onProgress,
       85
@@ -1076,5 +1364,6 @@ export async function generateMultiKeyframeMotionVideoInBrowser(
     return null;
   }
 }
+
 
 

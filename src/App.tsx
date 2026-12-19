@@ -2158,7 +2158,21 @@ export default function App() {
 
     // Video Generation (auto-routed from prompt): Smooth, forward-only realistic up to 5s Text-to-Video
     if (detectedMode === 'video') {
-      const selectedDuration: VideoDuration = genSettings.videoDuration === 3 ? 3 : 5;
+      const promptLowerForDur = (userPrompt || '').toLowerCase();
+      let selectedDuration: VideoDuration = genSettings.videoDuration === 3 ? 3 : 5;
+      if (/\b(5|five)\s*(?:-|\s)?(?:seconds?|secs?|s)\b/.test(promptLowerForDur)) {
+        selectedDuration = 5;
+      } else if (/\b(3|three)\s*(?:-|\s)?(?:seconds?|secs?|s)\b/.test(promptLowerForDur)) {
+        selectedDuration = 3;
+      } else {
+        const durMatch = promptLowerForDur.match(/\b(\d+)\s*(?:-|\s)?(?:seconds?|secs?|s)\b/);
+        if (durMatch) {
+          const parsedSec = parseInt(durMatch[1], 10);
+          if (Number.isFinite(parsedSec) && parsedSec > 0) {
+            selectedDuration = parsedSec <= 3 ? 3 : 5;
+          }
+        }
+      }
       const selectedAspect = genSettings.videoAspectRatio;
       const selectedQuality = genSettings.videoQuality;
       setThinkingLabel('Generating video...');
@@ -2201,6 +2215,7 @@ export default function App() {
 
         let finalVideoUrl: string | null = null;
         let serverMastered = false;
+        let browserRecordedConformed = false;
 
         // Fetch raw clip URL from a Gradio Space via SSE (safe to race in parallel; mastering happens only on winner)
         const fetchRawSpaceVideo = async (
@@ -2702,6 +2717,7 @@ export default function App() {
           if (fallbackVideoUrl) {
             finalVideoUrl = fallbackVideoUrl;
             serverMastered = true;
+            browserRecordedConformed = true;
           }
         }
 
@@ -2709,20 +2725,25 @@ export default function App() {
 
         if (finalVideoUrl) {
           advanceVideoFloor(86);
-          const conformedBlobUrl = await conformVideoToSettingsInBrowser(
-            finalVideoUrl,
-            selectedDuration,
-            selectedAspect,
-            selectedQuality,
-            serverMastered,
-            (pct) => advanceVideoFloor(pct)
-          );
-          if (isCancelled()) return;
-          if (conformedBlobUrl) {
-            videoBlobUrlsRef.current[finalVideoUrl] = conformedBlobUrl;
-            setVideoBlobUrls((prev) => ({ ...prev, [finalVideoUrl!]: conformedBlobUrl }));
+          if (browserRecordedConformed) {
+            videoBlobUrlsRef.current[finalVideoUrl] = finalVideoUrl;
+            setVideoBlobUrls((prev) => ({ ...prev, [finalVideoUrl!]: finalVideoUrl! }));
           } else {
-            await preloadVideoInMemory(finalVideoUrl);
+            const conformedBlobUrl = await conformVideoToSettingsInBrowser(
+              finalVideoUrl,
+              selectedDuration,
+              selectedAspect,
+              selectedQuality,
+              serverMastered,
+              (pct) => advanceVideoFloor(pct)
+            );
+            if (isCancelled()) return;
+            if (conformedBlobUrl) {
+              videoBlobUrlsRef.current[finalVideoUrl] = conformedBlobUrl;
+              setVideoBlobUrls((prev) => ({ ...prev, [finalVideoUrl!]: conformedBlobUrl }));
+            } else {
+              await preloadVideoInMemory(finalVideoUrl);
+            }
           }
 
           if (isCancelled()) return;
@@ -3262,6 +3283,21 @@ export default function App() {
                                     playsInline
                                     autoPlay
                                     preload="auto"
+                                    onLoadedMetadata={(e) => {
+                                      const v = e.currentTarget;
+                                      if (v.duration === Infinity || !Number.isFinite(v.duration)) {
+                                        const onFix = () => {
+                                          v.removeEventListener('timeupdate', onFix);
+                                          try {
+                                            v.currentTime = 0;
+                                          } catch {}
+                                        };
+                                        v.addEventListener('timeupdate', onFix);
+                                        try {
+                                          v.currentTime = 1e101;
+                                        } catch {}
+                                      }
+                                    }}
                                     className="w-full h-full object-cover bg-black"
                                   />
                                 ) : (
