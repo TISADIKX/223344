@@ -26,8 +26,6 @@ export function buildThinkingPlan(
     hasVoice = false,
     hasFiles = false,
     isPhotoEdit = false,
-    videoDuration,
-    videoQuality,
   } = opts;
   const text = (promptPreview || '').trim();
 
@@ -42,10 +40,8 @@ export function buildThinkingPlan(
   }
 
   if (mode === 'video') {
-    const durPart = videoDuration ? `${videoDuration}s ` : '';
-    const qualPart = videoQuality ? `${videoQuality} ` : '';
     return {
-      activeLabel: `Generating ${durPart}${qualPart}video...`,
+      activeLabel: 'Generating video...',
       summaryLabel: 'Video generated',
       steps: ['Planned video scenes', 'Synthesized motion frames', 'Finalized video'],
     };

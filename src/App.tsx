@@ -38,7 +38,6 @@ import {
   editPhotoDirectlyInBrowser,
   generateMultiKeyframeMotionVideoInBrowser,
   generatePhotoDirectlyInBrowser,
-  pollAiHordeImageInBrowser,
 } from './lib/mediaFallback';
 import {
   auth,
@@ -1924,9 +1923,8 @@ export default function App() {
       setPendingPhotoAspect(initialAspect);
       setThinkingLabel(isPhotoEditRequest ? 'Editing your image' : 'Creating your image');
     } else if (detectedMode === 'video') {
-      const targetDur: VideoDuration = genSettings.videoDuration === 3 ? 3 : 5;
       setPendingVideoAspect(genSettings.videoAspectRatio);
-      setThinkingLabel(`Generating ${targetDur}s ${genSettings.videoQuality} video...`);
+      setThinkingLabel('Generating video...');
       videoProgressFloorRef.current = 1;
       videoTickCountRef.current = 0;
       setVideoProgress(1);
@@ -2008,7 +2006,6 @@ export default function App() {
         let resolvedAspect: PhotoAspectRatio = selectedPhotoAspect;
         let serverCompiledPrompt: string | undefined;
         let serverEditedPrompt: string | undefined;
-        let serverHordeJobId: string | undefined;
         let serverEditStrength = 0.58;
 
         try {
@@ -2044,9 +2041,6 @@ export default function App() {
             if (typeof data?.editedPrompt === 'string' && data.editedPrompt) {
               serverEditedPrompt = data.editedPrompt;
             }
-            if (typeof data?.hordeJobId === 'string' && data.hordeJobId) {
-              serverHordeJobId = data.hordeJobId;
-            }
             if (typeof data?.strength === 'number') {
               serverEditStrength = data.strength;
             }
@@ -2081,60 +2075,24 @@ export default function App() {
 
         if (isCancelled()) return;
 
-        // Browser-side async failover (bypasses Vercel 10s/60s timeouts and shared AWS IP ZeroGPU limits)
+        // Browser-side async failover (bypasses shared server IP ZeroGPU limits using ONLY Hugging Face Spaces)
         if (!generatedUrl) {
           if (isPhotoEditRequest && sourceImagePayload) {
-            const editRacers: Array<Promise<string>> = [
-              editPhotoDirectlyInBrowser(
-                sourceImagePayload.data,
-                cleanPrompt,
-                resolvedAspect,
-                serverEditedPrompt,
-                serverEditStrength,
-                sourceImagePayload.mimeType
-              ).then((u) => {
-                if (!u) throw new Error('direct_edit_empty');
-                return u;
-              }),
-            ];
-            if (serverHordeJobId) {
-              editRacers.push(
-                pollAiHordeImageInBrowser(serverHordeJobId, 48000).then((u) => {
-                  if (!u) throw new Error('horde_edit_poll_empty');
-                  return u;
-                })
-              );
-            }
-            try {
-              generatedUrl = await Promise.any(editRacers);
-            } catch {
-              generatedUrl = null;
-            }
+            generatedUrl = await editPhotoDirectlyInBrowser(
+              sourceImagePayload.data,
+              cleanPrompt,
+              resolvedAspect,
+              serverEditedPrompt,
+              serverEditStrength,
+              sourceImagePayload.mimeType
+            );
           } else {
-            const racers: Array<Promise<string>> = [
-              generatePhotoDirectlyInBrowser(
-                cleanPrompt,
-                resolvedAspect,
-                selectedPhotoQuality,
-                serverCompiledPrompt
-              ).then((u) => {
-                if (!u) throw new Error('direct_empty');
-                return u;
-              }),
-            ];
-            if (serverHordeJobId) {
-              racers.push(
-                pollAiHordeImageInBrowser(serverHordeJobId, 48000).then((u) => {
-                  if (!u) throw new Error('horde_poll_empty');
-                  return u;
-                })
-              );
-            }
-            try {
-              generatedUrl = await Promise.any(racers);
-            } catch {
-              generatedUrl = null;
-            }
+            generatedUrl = await generatePhotoDirectlyInBrowser(
+              cleanPrompt,
+              resolvedAspect,
+              selectedPhotoQuality,
+              serverCompiledPrompt
+            );
           }
           if (isCancelled()) return;
           if (generatedUrl) {
@@ -2203,7 +2161,7 @@ export default function App() {
       const selectedDuration: VideoDuration = genSettings.videoDuration === 3 ? 3 : 5;
       const selectedAspect = genSettings.videoAspectRatio;
       const selectedQuality = genSettings.videoQuality;
-      setThinkingLabel(`Generating ${selectedDuration}s ${selectedQuality} video...`);
+      setThinkingLabel('Generating video...');
       const advanceVideoFloor = (floor: number) => {
         const clampedFloor = Math.max(1, Math.min(99, Math.round(floor)));
         if (clampedFloor > videoProgressFloorRef.current) {
@@ -2528,6 +2486,10 @@ export default function App() {
               ? [768, 768]
               : [512, 896];
 
+          const hfDur = selectedDuration <= 3 ? 3 : 5;
+          const ltx25H = selectedAspect === '9:16' ? 832 : 512;
+          const ltx25W = selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832;
+
           const wave1Tiers: Array<{
             baseUrl: string;
             endpoint: string;
@@ -2535,24 +2497,69 @@ export default function App() {
             startPct: number;
           }> = [
             {
-              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-              endpoint: '/generate',
-              payload: [wanPrompt, -1, selectedDuration <= 3 ? 20 : 24, 20],
+              baseUrl: 'https://lightricks-ltx-2-5.hf.space',
+              endpoint: '/run',
+              payload: [
+                wanPrompt,
+                null,
+                ltx25H,
+                ltx25W,
+                hfDur,
+                Math.floor(Math.random() * 2147483647),
+                'conv',
+                false,
+                true,
+                true,
+              ],
               startPct: 14,
             },
             {
-              baseUrl: 'https://munavirkk-ltx-2-5-video-studio.hf.space',
-              endpoint: '/generate_t2v',
+              baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
+              endpoint: '/generate_video',
               payload: [
                 wanPrompt,
-                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
-                selectedAspect === '9:16' ? 832 : 512,
-                3,
-                false,
+                upsamplerAspect,
+                4,
+                wanNeg,
+                hfDur,
+                1,
+                1,
                 Math.floor(Math.random() * 2147483647),
-                'conv',
+                true,
               ],
               startPct: 16,
+            },
+            {
+              baseUrl: 'https://lightricks-ltx-2-3.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                null,
+                wanPrompt,
+                hfDur,
+                false,
+                Math.floor(Math.random() * 2147483647),
+                true,
+                ltxH,
+                ltxW,
+              ],
+              startPct: 18,
+            },
+            {
+              baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                null,
+                wanPrompt,
+                wan5bH,
+                wan5bW,
+                wanNeg,
+                hfDur,
+                0.0,
+                4,
+                Math.floor(Math.random() * 2147483647),
+                true,
+              ],
+              startPct: 20,
             },
             {
               baseUrl: 'https://deeprat-ltx-video-zerogpu-optimized.hf.space',
@@ -2565,46 +2572,13 @@ export default function App() {
                 ltxDistH,
                 ltxDistW,
                 'text-to-video',
-                3,
+                hfDur,
                 9,
                 Math.floor(Math.random() * 2147483647),
                 true,
                 1.0,
                 true,
                 false,
-              ],
-              startPct: 18,
-            },
-            {
-              baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                wanPrompt,
-                upsamplerAspect,
-                4,
-                wanNeg,
-                3.5,
-                1,
-                1,
-                Math.floor(Math.random() * 2147483647),
-                true,
-              ],
-              startPct: 20,
-            },
-            {
-              baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                null,
-                wanPrompt,
-                wan5bH,
-                wan5bW,
-                wanNeg,
-                3,
-                0.0,
-                4,
-                Math.floor(Math.random() * 2147483647),
-                true,
               ],
               startPct: 22,
             },
@@ -2616,76 +2590,6 @@ export default function App() {
             payload: unknown[];
             startPct: number;
           }> = [
-            {
-              baseUrl: 'https://upsampler-ltx-video.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                null,
-                wanPrompt,
-                3,
-                false,
-                Math.floor(Math.random() * 2147483647),
-                true,
-                ltxH,
-                ltxW,
-              ],
-              startPct: 26,
-            },
-            {
-              baseUrl: 'https://iis007-ltx-2-5-video-studio.hf.space',
-              endpoint: '/run',
-              payload: [
-                wanPrompt,
-                null,
-                selectedAspect === '9:16' ? 832 : 512,
-                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
-                3,
-                Math.floor(Math.random() * 2147483647),
-                'conv',
-                false,
-                true,
-                false,
-              ],
-              startPct: 28,
-            },
-            {
-              baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
-              endpoint: '/generate',
-              payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 49, 18, 5, -1, 1, null],
-              startPct: 30,
-            },
-            {
-              baseUrl: 'https://upsampler-ltx-2-5.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                wanPrompt,
-                null,
-                selectedAspect === '9:16' ? 832 : 512,
-                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
-                3,
-                Math.floor(Math.random() * 2147483647),
-                'conv',
-                false,
-                true,
-                true,
-              ],
-              startPct: 32,
-            },
-            {
-              baseUrl: 'https://lightricks-ltx-2-3.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                null,
-                wanPrompt,
-                3,
-                false,
-                Math.floor(Math.random() * 2147483647),
-                true,
-                ltxH,
-                ltxW,
-              ],
-              startPct: 34,
-            },
             {
               baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
               endpoint: '/generate_video',
@@ -2703,7 +2607,51 @@ export default function App() {
                 'No LoRA',
                 null,
               ],
-              startPct: 36,
+              startPct: 26,
+            },
+            {
+              baseUrl: 'https://upsampler-ltx-2-5.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                wanPrompt,
+                null,
+                ltx25H,
+                ltx25W,
+                hfDur,
+                Math.floor(Math.random() * 2147483647),
+                'conv',
+                false,
+                true,
+                true,
+              ],
+              startPct: 28,
+            },
+            {
+              baseUrl: 'https://upsampler-ltx-video.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                null,
+                wanPrompt,
+                hfDur,
+                false,
+                Math.floor(Math.random() * 2147483647),
+                true,
+                ltxH,
+                ltxW,
+              ],
+              startPct: 30,
+            },
+            {
+              baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
+              endpoint: '/generate',
+              payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 49, 18, 5, -1, 1, null],
+              startPct: 32,
+            },
+            {
+              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+              endpoint: '/generate',
+              payload: [wanPrompt, -1, selectedDuration <= 3 ? 20 : 24, 20],
+              startPct: 34,
             },
           ];
 
@@ -2732,10 +2680,10 @@ export default function App() {
             }
           };
 
-          const wave1Res = await raceTierWave(wave1Tiers, 28000);
+          const wave1Res = await raceTierWave(wave1Tiers, 45000);
           let winningRawUrl = wave1Res.rawUrl;
           if (!winningRawUrl) {
-            const wave2Res = await raceTierWave(wave2Tiers, 28000);
+            const wave2Res = await raceTierWave(wave2Tiers, 45000);
             winningRawUrl = wave2Res.rawUrl;
           }
 

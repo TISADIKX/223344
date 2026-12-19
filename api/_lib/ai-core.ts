@@ -56,6 +56,7 @@ export const HF_DEFAULT_CHAT_MODEL = HF_CHAT_MODELS[0];
 const xkiroUnavailableCache = new Map<string, number>();
 const geminiUnavailableCache = new Map<string, number>();
 const hfEditSpaceCooldowns = new Map<string, number>();
+const hfPhotoSpaceCooldowns = new Map<string, number>();
 let hfInferenceCreditsCooldownUntil = 0;
 let hfPaidRouterCooldownUntil = 0;
 let hfZeroGpuCooldownUntil = 0;
@@ -1261,7 +1262,7 @@ export async function generateGradioFluxPhotoBuffer(
   endpointPath: string = '/infer',
   clientToken?: string
 ): Promise<Buffer | null> {
-  if (!clientToken && isHfZeroGpuInCooldown()) {
+  if (!clientToken && (hfPhotoSpaceCooldowns.get(spaceBaseUrl) || 0) > Date.now()) {
     return null;
   }
 
@@ -1302,7 +1303,7 @@ export async function generateGradioFluxPhotoBuffer(
       if (streamText.includes('event: error')) {
         const isZeroGpuQuota = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(streamText);
         if (isZeroGpuQuota && !clientToken) {
-          markHfZeroGpuExhausted();
+          hfPhotoSpaceCooldowns.set(spaceBaseUrl, Date.now() + 2 * 60 * 1000);
         }
         if (hIdx === 0 && headerOptions.length > 1 && /token|auth|unauthorized/i.test(streamText) && !isZeroGpuQuota) {
           continue;
@@ -1887,6 +1888,7 @@ export async function generateReliablePhoto(
 
   // Race Hugging Face Inference Router + Hugging Face Gradio Spaces (FLUX.1-schnell, Z-Image-Turbo, SD 3.5 Turbo, SDXL)
   try {
+    const negPrompt = 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry';
     const fastWinner = await Promise.any([
       generateHuggingFaceInferencePhoto(fullPrompt, fluxWidth, fluxHeight, clientToken).then((res) => {
         if (!res) throw new Error('hf-inference-empty');
@@ -1897,161 +1899,110 @@ export async function generateReliablePhoto(
         };
       }),
       generateGradioFluxPhotoBuffer(
+        'https://black-forest-labs-flux-2-klein-9b.hf.space',
+        [fullPrompt, [], 'Distilled (4 steps)', seed, true, fluxWidth, fluxHeight, 4, 1.0, false],
+        22000,
+        '/generate',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('flux2-9b-empty');
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-FLUX.2-klein-9B' };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://black-forest-labs-flux-2-klein-4b.hf.space',
+        [fullPrompt, [], 'Distilled (4 steps)', seed, true, fluxWidth, fluxHeight, 4, 1.0, false],
+        20000,
+        '/infer',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('flux2-4b-empty');
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-FLUX.2-klein-4B' };
+      }),
+      generateGradioFluxPhotoBuffer(
         'https://black-forest-labs-flux-1-schnell.hf.space',
         [fullPrompt, seed, true, fluxWidth, fluxHeight, fluxSteps],
-        5500,
+        20000,
         '/infer',
         clientToken
       ).then((buf) => {
         if (!buf) throw new Error('flux-space-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-FLUX.1-schnell',
-        };
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-FLUX.1-schnell' };
       }),
       generateGradioFluxPhotoBuffer(
         'https://tongyi-mai-z-image-turbo.hf.space',
-        [fullPrompt, zImageRes, seed, 8, 3, true, []],
-        5500,
+        [fullPrompt, zImageRes, seed, 8, 3.0, true, []],
+        22000,
         '/generate',
         clientToken
       ).then((buf) => {
         if (!buf) throw new Error('zimage-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-Z-Image-Turbo',
-        };
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-Z-Image-Turbo' };
       }),
       generateGradioFluxPhotoBuffer(
         'https://mrfakename-z-image-turbo.hf.space',
         [fullPrompt, fluxHeight, fluxWidth, 9, seed, true],
-        5500,
+        22000,
         '/generate_image',
         clientToken
       ).then((buf) => {
         if (!buf) throw new Error('zimage2-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-Z-Image-Turbo',
-        };
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-Z-Image-Turbo' };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://linoyts-z-image-turbo-realism.hf.space',
+        [fullPrompt, fluxHeight, fluxWidth, 10, seed, true],
+        22000,
+        '/generate_image',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('zimage-realism-empty');
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-Z-Image-Turbo-Realism' };
+      }),
+      generateGradioFluxPhotoBuffer(
+        'https://qwen-qwen-image.hf.space',
+        [fullPrompt, seed, true, aspectRatio, 4.0, 28, true],
+        24000,
+        '/infer',
+        clientToken
+      ).then((buf) => {
+        if (!buf) throw new Error('qwen-image-empty');
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-Qwen-Image' };
       }),
       generateGradioFluxPhotoBuffer(
         'https://mcp-tools-z-image-turbo.hf.space',
-        [fullPrompt, zImageRes, seed, 8, 3, true],
-        5500,
+        [fullPrompt, zImageRes, seed, 8, 3.0, true],
+        20000,
         '/generate',
         clientToken
       ).then((buf) => {
         if (!buf) throw new Error('zimage3-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-Z-Image-Turbo',
-        };
-      }),
-      generateGradioFluxPhotoBuffer(
-        'https://cpuai-z-image-turbo.hf.space',
-        [fullPrompt, zImageRes, seed, 8, 3, true, [], false],
-        5500,
-        '/generate',
-        clientToken
-      ).then((buf) => {
-        if (!buf) throw new Error('zimage4-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-Z-Image-Turbo',
-        };
-      }),
-      generateGradioFluxPhotoBuffer(
-        'https://rahul7star-z-image-turbo.hf.space',
-        [fullPrompt, fluxHeight, fluxWidth, 9, seed, true, 1],
-        5500,
-        '/generate_image',
-        clientToken
-      ).then((buf) => {
-        if (!buf) throw new Error('zimage5-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-Z-Image-Turbo',
-        };
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-Z-Image-Turbo' };
       }),
       generateGradioFluxPhotoBuffer(
         'https://multimodalart-stable-diffusion-3-5-large-turbox.hf.space',
-        [fullPrompt, 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry', seed, true, Math.min(1024, fluxWidth), Math.min(1024, fluxHeight), 1.5, 8],
-        5500,
+        [fullPrompt, negPrompt, seed, true, Math.min(1024, fluxWidth), Math.min(1024, fluxHeight), 1.5, 8],
+        22000,
         '/infer',
         clientToken
       ).then((buf) => {
         if (!buf) throw new Error('sd35-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-SD3.5-Turbo',
-        };
-      }),
-      generateGradioFluxPhotoBuffer(
-        'https://carrekop10-flux-1-schnell-t2i.hf.space',
-        [fullPrompt],
-        5500,
-        '/predict',
-        clientToken
-      ).then((buf) => {
-        if (!buf) throw new Error('flux-t2i-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-FLUX.1-schnell',
-        };
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-SD3.5-Turbo' };
       }),
       generateGradioFluxPhotoBuffer(
         'https://kingnish-sdxl-flash.hf.space',
-        [fullPrompt, 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry', true, seed, fluxWidth, fluxHeight, 3, 8, true],
-        5500,
+        [fullPrompt, negPrompt, true, seed, fluxWidth, fluxHeight, 3, 8, true],
+        20000,
         '/run',
         clientToken
       ).then((buf) => {
         if (!buf) throw new Error('sdxl-flash-empty');
-        return {
-          buf,
-          mime: 'image/webp',
-          provider: 'HuggingFace-SDXL-Flash',
-        };
+        return { buf, mime: 'image/webp', provider: 'HuggingFace-SDXL-Flash' };
       }),
     ]);
     return await finalize(fastWinner.buf, fastWinner.mime, fastWinner.provider);
   } catch {
-    // Continue to Xkiro SenseNova U1.5 Lite failover below
-  }
-
-  // Reliable Xkiro SenseNova U1.5 Lite failover (works cleanly on both serverless & full Node)
-  const xkiroPhoto = await generateXkiroImagePhoto(
-    fullPrompt,
-    aspectRatio,
-    isServerlessFast ? 24000 : 32000
-  );
-  if (xkiroPhoto) {
-    return await finalize(xkiroPhoto.buffer, xkiroPhoto.mimeType, xkiroPhoto.provider);
-  }
-
-  if (isServerlessFast) {
     return null;
   }
-
-  // Long-running Node server fallback: bounded short AI Horde poll (6.5s max)
-  const hordeBuf = await generateAiHordePhotoBuffer(`${compiledScenePrompt}, ${framingHint}`, aspectRatio, 6500);
-  if (hordeBuf) {
-    return await finalize(
-      hordeBuf,
-      'image/webp',
-      hasXkiro ? 'Xkiro-SenseNova-SDXL' : 'SDXL-Photo'
-    );
-  }
-  return null;
 }
 
 export function buildFallbackPhotoEditPlan(editInstruction: string): PhotoEditPlan {
@@ -2431,6 +2382,42 @@ export async function generateAiPhotoEditViaHuggingFace(
 
   const editSpaces: EditSpaceDef[] = [
     {
+      baseUrl: 'https://black-forest-labs-flux-2-klein-9b.hf.space',
+      endpoint: '/generate',
+      timeoutMs: 28000,
+      buildData: (uploadedPath: string) => [
+        editInstruction,
+        [{ image: { path: uploadedPath, orig_name: uploadName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } }, caption: null }],
+        'Distilled (4 steps)',
+        0,
+        true,
+        1024,
+        1024,
+        4,
+        1.0,
+        false,
+      ],
+      provider: 'FLUX.2-klein-9B',
+    },
+    {
+      baseUrl: 'https://black-forest-labs-flux-2-klein-4b.hf.space',
+      endpoint: '/infer',
+      timeoutMs: 24000,
+      buildData: (uploadedPath: string) => [
+        editInstruction,
+        [{ image: { path: uploadedPath, orig_name: uploadName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } }, caption: null }],
+        'Distilled (4 steps)',
+        0,
+        true,
+        1024,
+        1024,
+        4,
+        1.0,
+        false,
+      ],
+      provider: 'FLUX.2-klein-4B',
+    },
+    {
       baseUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
       endpoint: '/infer',
       timeoutMs: 32000,
@@ -2443,6 +2430,23 @@ export async function generateAiPhotoEditViaHuggingFace(
         12,
       ],
       provider: 'FLUX.1-Kontext-Dev',
+    },
+    {
+      baseUrl: 'https://qwen-qwen-image-edit-2511.hf.space',
+      endpoint: '/infer',
+      timeoutMs: 30000,
+      buildData: (uploadedPath: string) => [
+        [{ image: { path: uploadedPath, orig_name: uploadName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } }, caption: null }],
+        editInstruction,
+        0,
+        true,
+        4.0,
+        12,
+        1024,
+        1024,
+        false,
+      ],
+      provider: 'Qwen-Image-Edit-2511',
     },
     {
       baseUrl: 'https://multimodalart-qwen-image-edit-fast.hf.space',
@@ -2624,58 +2628,6 @@ export async function editPhotoWithSenseNova(
       ...formatted,
       aspectRatio: effectiveAspect,
       provider: hfEdited.provider,
-    };
-  }
-
-  // 2. Try Xkiro image edit endpoint if enabled for the active key
-  const xkiroEdited = await generateXkiroImageEdit(
-    sourceBuffer,
-    sourceMime,
-    editInstruction,
-    effectiveAspect,
-    16000
-  );
-  if (xkiroEdited) {
-    const formatted = hooks?.enhancePhoto
-      ? await hooks.enhancePhoto(xkiroEdited.buffer, xkiroEdited.mimeType, width, height, jpegQ)
-      : { buffer: xkiroEdited.buffer, mimeType: xkiroEdited.mimeType };
-    return {
-      ...formatted,
-      aspectRatio: effectiveAspect,
-      provider: xkiroEdited.provider,
-    };
-  }
-
-  // 3. Fallback to AI Horde img2img anchored to uploaded pixels
-  const editedRaw = await generateAiHordeImg2ImgBuffer(
-    sourceBuffer,
-    img2imgPlan.editedPrompt,
-    effectiveAspect,
-    img2imgPlan.strength,
-    hooks
-  );
-  if (editedRaw) {
-    const detected = detectImageMimeType(editedRaw, 'image/webp');
-    const formatted = hooks?.enhancePhoto
-      ? await hooks.enhancePhoto(editedRaw, detected, width, height, jpegQ)
-      : { buffer: editedRaw, mimeType: detected };
-    return {
-      ...formatted,
-      aspectRatio: effectiveAspect,
-      provider: hasXkiro ? 'Xkiro-SenseNova-Edit-SDXL' : 'Photo-Edit-Img2Img',
-    };
-  }
-
-  // 4. Final fallback: Vision-guided SenseNova U1.5 Lite regeneration when pixel-edit workers are unavailable
-  const xkiroRegen = await generateXkiroImagePhoto(img2imgPlan.editedPrompt, effectiveAspect, 24000);
-  if (xkiroRegen) {
-    const formatted = hooks?.enhancePhoto
-      ? await hooks.enhancePhoto(xkiroRegen.buffer, xkiroRegen.mimeType, width, height, jpegQ)
-      : { buffer: xkiroRegen.buffer, mimeType: xkiroRegen.mimeType };
-    return {
-      ...formatted,
-      aspectRatio: effectiveAspect,
-      provider: xkiroRegen.provider,
     };
   }
 
@@ -2863,49 +2815,6 @@ export async function handleGenerateImageRequest(
         };
       }
 
-      const xkiroEdited = await generateXkiroImageEdit(
-        sourceBuffer,
-        rawMime,
-        cleanPrompt,
-        effectiveAspect,
-        14000
-      );
-      if (xkiroEdited) {
-        return {
-          status: 200,
-          body: {
-            imageUrl: `data:${xkiroEdited.mimeType};base64,${xkiroEdited.buffer.toString('base64')}`,
-            prompt: cleanPrompt,
-            aspectRatio: effectiveAspect,
-            quality,
-            edited: true,
-            provider: xkiroEdited.provider,
-          },
-        };
-      }
-
-      const hordeJobId = await submitAiHordeImg2ImgJob(
-        sourceBuffer,
-        plan.editedPrompt,
-        effectiveAspect,
-        plan.strength
-      );
-      if (hordeJobId) {
-        return {
-          status: 200,
-          body: {
-            imageUrl: null,
-            pendingHorde: true,
-            hordeJobId,
-            editedPrompt: plan.editedPrompt,
-            strength: plan.strength,
-            aspectRatio: effectiveAspect,
-            quality,
-            edited: true,
-            provider: hasXkiro ? 'Xkiro-SenseNova-Edit-SDXL' : 'Photo-Edit-Img2Img',
-          },
-        };
-      }
       return {
         status: 200,
         body: {
@@ -2954,22 +2863,10 @@ export async function handleGenerateImageRequest(
     };
   }
 
-  const { compiledPrompt, directImageUri } = await compileStrictRealisticPrompt(
+  const { compiledPrompt } = await compileStrictRealisticPrompt(
     cleanPrompt,
     clientHfToken
   );
-  if (directImageUri) {
-    return {
-      status: 200,
-      body: {
-        imageUrl: directImageUri,
-        prompt: cleanPrompt,
-        aspectRatio,
-        quality,
-        provider: 'Xkiro-Photo',
-      },
-    };
-  }
 
   const rendered = await generateReliablePhoto(
     compiledPrompt,
@@ -2992,32 +2889,13 @@ export async function handleGenerateImageRequest(
     };
   }
 
-  // Serverless fast handoff: submit async AI Horde job (<1s) so browser completes polling without Vercel 10s/60s timeout
-  if (!hooks?.enhancePhoto) {
-    const framingHint =
-      aspectRatio === '16:9' || aspectRatio === '4:3'
-        ? 'wide horizontal composition'
-        : aspectRatio === '9:16' || aspectRatio === '3:4'
-        ? 'vertical portrait framing'
-        : 'balanced square framing';
-    const hordeJobId = await submitAiHordePhotoJob(`${compiledPrompt}, ${framingHint}`, aspectRatio);
-    return {
-      status: 200,
-      body: {
-        imageUrl: null,
-        compiledPrompt,
-        aspectRatio,
-        quality,
-        ...(hordeJobId ? { pendingHorde: true, hordeJobId } : { cooldown: true }),
-      },
-    };
-  }
-
   return {
     status: 200,
     body: {
       imageUrl: null,
       compiledPrompt,
+      aspectRatio,
+      quality,
       cooldown: true,
     },
   };
@@ -3226,39 +3104,107 @@ export async function generateViaHfInferenceRouterVideo(
 
 export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
   {
-    model: 'damo-vilab/text-to-video-ms-1.7b',
-    baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-    endpoint: '/generate',
-    startPct: 12,
-    endPct: 92,
-    buildPayload: (wanPrompt, _aspectRatio, duration) => [
-      wanPrompt,
-      -1,
-      duration <= 3 ? 20 : 24,
-      20,
-    ],
-  },
-  {
     model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://munavirkk-ltx-2-5-video-studio.hf.space',
-    endpoint: '/generate_t2v',
-    startPct: 15,
+    baseUrl: 'https://lightricks-ltx-2-5.hf.space',
+    endpoint: '/run',
+    startPct: 14,
     endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [w, h] =
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
+      const [h, w] =
         aspectRatio === '9:16'
-          ? [512, 832]
+          ? [832, 512]
           : aspectRatio === '1:1'
           ? [512, 512]
-          : [832, 512];
+          : [512, 832];
       return [
         wanPrompt,
-        w,
+        null,
         h,
-        3,
-        false,
+        w,
+        duration <= 3 ? 3 : 5,
         Math.floor(Math.random() * 2147483647),
         'conv',
+        false,
+        true,
+        true,
+      ];
+    },
+  },
+  {
+    model: WAN22_14B_T2V_MODEL,
+    baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
+    endpoint: '/generate_video',
+    startPct: 16,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
+      const arChoice =
+        aspectRatio === '9:16'
+          ? '9:16 (480x832)'
+          : aspectRatio === '1:1'
+          ? '1:1 (640x640)'
+          : '16:9 (832x480)';
+      return [
+        wanPrompt,
+        arChoice,
+        4,
+        WAN_NEGATIVE_PROMPT,
+        duration <= 3 ? 3 : 5,
+        1,
+        1,
+        Math.floor(Math.random() * 2147483647),
+        true,
+      ];
+    },
+  },
+  {
+    model: 'Lightricks/LTX-2.3',
+    baseUrl: 'https://lightricks-ltx-2-3.hf.space',
+    endpoint: '/generate_video',
+    startPct: 18,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [768, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 768];
+      return [
+        null,
+        wanPrompt,
+        duration <= 3 ? 3 : 5,
+        false,
+        Math.floor(Math.random() * 2147483647),
+        true,
+        h,
+        w,
+      ];
+    },
+  },
+  {
+    model: WAN22_5B_T2V_MODEL,
+    baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
+    endpoint: '/generate_video',
+    startPct: 20,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [832, 480]
+          : aspectRatio === '1:1'
+          ? [640, 640]
+          : [480, 832];
+      return [
+        null,
+        wanPrompt,
+        h,
+        w,
+        WAN_NEGATIVE_PROMPT,
+        duration <= 3 ? 3 : 5,
+        0.0,
+        4,
+        Math.floor(Math.random() * 2147483647),
+        true,
       ];
     },
   },
@@ -3266,9 +3212,9 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     model: 'Lightricks/LTX-Video-ZeroGPU',
     baseUrl: 'https://deeprat-ltx-video-zerogpu-optimized.hf.space',
     endpoint: '/text_to_video',
-    startPct: 18,
+    startPct: 22,
     endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
       const [h, w] =
         aspectRatio === '9:16'
           ? [704, 512]
@@ -3283,7 +3229,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
         h,
         w,
         'text-to-video',
-        3,
+        duration <= 3 ? 3 : 5,
         9,
         Math.floor(Math.random() * 2147483647),
         true,
@@ -3294,12 +3240,68 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     },
   },
   {
+    model: 'Lightricks/LTX-2-Turbo',
+    baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
+    endpoint: '/generate_video',
+    startPct: 26,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [ltxH, ltxW] =
+        aspectRatio === '9:16'
+          ? [768, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 768];
+      return [
+        null,
+        null,
+        wanPrompt,
+        null,
+        'Text-to-Video',
+        false,
+        Math.floor(Math.random() * 2147483647),
+        true,
+        ltxH,
+        ltxW,
+        'No LoRA',
+        null,
+      ];
+    },
+  },
+  {
+    model: 'Lightricks/LTX-2.5',
+    baseUrl: 'https://upsampler-ltx-2-5.hf.space',
+    endpoint: '/generate_video',
+    startPct: 28,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [832, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 832];
+      return [
+        wanPrompt,
+        null,
+        h,
+        w,
+        duration <= 3 ? 3 : 5,
+        Math.floor(Math.random() * 2147483647),
+        'conv',
+        false,
+        true,
+        true,
+      ];
+    },
+  },
+  {
     model: 'Lightricks/LTX-Video',
     baseUrl: 'https://upsampler-ltx-video.hf.space',
     endpoint: '/generate_video',
-    startPct: 20,
+    startPct: 30,
     endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
+    buildPayload: (wanPrompt, aspectRatio, duration) => {
       const [h, w] =
         aspectRatio === '9:16'
           ? [768, 512]
@@ -3309,7 +3311,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
       return [
         null,
         wanPrompt,
-        3,
+        duration <= 3 ? 3 : 5,
         false,
         Math.floor(Math.random() * 2147483647),
         true,
@@ -3319,63 +3321,10 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     },
   },
   {
-    model: WAN22_14B_T2V_MODEL,
-    baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
-    endpoint: '/generate_video',
-    startPct: 22,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const arChoice =
-        aspectRatio === '9:16'
-          ? '9:16 (480x832)'
-          : aspectRatio === '1:1'
-          ? '1:1 (640x640)'
-          : '16:9 (832x480)';
-      return [
-        wanPrompt,
-        arChoice,
-        4,
-        WAN_NEGATIVE_PROMPT,
-        3.5,
-        1,
-        1,
-        Math.floor(Math.random() * 2147483647),
-        true,
-      ];
-    },
-  },
-  {
-    model: WAN22_5B_T2V_MODEL,
-    baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
-    endpoint: '/generate_video',
-    startPct: 24,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [832, 480]
-          : aspectRatio === '1:1'
-          ? [640, 640]
-          : [480, 832];
-      return [
-        null,
-        wanPrompt,
-        h,
-        w,
-        WAN_NEGATIVE_PROMPT,
-        3,
-        0.0,
-        4,
-        Math.floor(Math.random() * 2147483647),
-        true,
-      ];
-    },
-  },
-  {
     model: WAN21_BASE_T2V_MODEL,
     baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
     endpoint: '/generate',
-    startPct: 26,
+    startPct: 32,
     endPct: 92,
     buildPayload: (wanPrompt, aspectRatio) => {
       const [wanW, wanH] =
@@ -3400,112 +3349,17 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     },
   },
   {
-    model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://iis007-ltx-2-5-video-studio.hf.space',
-    endpoint: '/run',
-    startPct: 28,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [832, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 832];
-      return [
-        wanPrompt,
-        null,
-        h,
-        w,
-        3,
-        Math.floor(Math.random() * 2147483647),
-        'conv',
-        false,
-        true,
-        false,
-      ];
-    },
-  },
-  {
-    model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://upsampler-ltx-2-5.hf.space',
-    endpoint: '/generate_video',
-    startPct: 30,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [832, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 832];
-      return [
-        wanPrompt,
-        null,
-        h,
-        w,
-        3,
-        Math.floor(Math.random() * 2147483647),
-        'conv',
-        false,
-        true,
-        true,
-      ];
-    },
-  },
-  {
-    model: 'Lightricks/LTX-2.3',
-    baseUrl: 'https://lightricks-ltx-2-3.hf.space',
-    endpoint: '/generate_video',
-    startPct: 32,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [768, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 768];
-      return [
-        null,
-        wanPrompt,
-        3,
-        false,
-        Math.floor(Math.random() * 2147483647),
-        true,
-        h,
-        w,
-      ];
-    },
-  },
-  {
-    model: 'Lightricks/LTX-2-Turbo',
-    baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
-    endpoint: '/generate_video',
+    model: 'damo-vilab/text-to-video-ms-1.7b',
+    baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+    endpoint: '/generate',
     startPct: 34,
     endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [ltxH, ltxW] =
-        aspectRatio === '9:16'
-          ? [768, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 768];
-      return [
-        null,
-        null,
-        wanPrompt,
-        null,
-        'Text-to-Video',
-        false,
-        Math.floor(Math.random() * 2147483647),
-        true,
-        ltxH,
-        ltxW,
-        'No LoRA',
-        null,
-      ];
-    },
+    buildPayload: (wanPrompt, _aspectRatio, duration) => [
+      wanPrompt,
+      -1,
+      duration <= 3 ? 20 : 24,
+      20,
+    ],
   },
 ];
 
