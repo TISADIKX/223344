@@ -252,9 +252,8 @@ async function callGradioPhotoInBrowser(
 
     const text = await sseRes.text();
     if (text.includes('event: error')) {
-      if (/ZeroGPU quota|exceeded your.*quota|runs limit/i.test(text)) {
-        markHfPhotoSpaceCooldown(spaceBaseUrl, 2 * 60 * 1000);
-      }
+      const isQuota = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(text);
+      markHfPhotoSpaceCooldown(spaceBaseUrl, isQuota ? 2 * 60 * 1000 : 45 * 1000);
       return null;
     }
 
@@ -461,15 +460,17 @@ export async function editPhotoDirectlyInBrowser(
 
   if (!sourceBlob) return null;
 
-  const makeFileData = (uploadedPath: string, fileName: string) => ({
+  const makeFileData = (spaceBaseUrl: string, uploadedPath: string, fileName: string) => ({
     path: uploadedPath,
+    url: `${spaceBaseUrl}/gradio_api/file=${uploadedPath}`,
     orig_name: fileName,
     mime_type: sourceMime,
+    is_stream: false,
     meta: { _type: 'gradio.FileData' },
   });
 
-  const makeGalleryItem = (uploadedPath: string, fileName: string) => ({
-    image: makeFileData(uploadedPath, fileName),
+  const makeGalleryItem = (spaceBaseUrl: string, uploadedPath: string, fileName: string) => ({
+    image: makeFileData(spaceBaseUrl, uploadedPath, fileName),
     caption: null,
   });
 
@@ -478,12 +479,13 @@ export async function editPhotoDirectlyInBrowser(
     endpoint: string;
     buildPayload: (uploadedPath: string, fileName: string) => unknown[];
     timeoutMs: number;
+    isCpu?: boolean;
   }> = [
     {
       baseUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
       endpoint: '/infer',
       buildPayload: (uploadedPath, fileName) => [
-        makeFileData(uploadedPath, fileName),
+        makeFileData('https://black-forest-labs-flux-1-kontext-dev.hf.space', uploadedPath, fileName),
         editInstruction,
         0,
         true,
@@ -496,7 +498,7 @@ export async function editPhotoDirectlyInBrowser(
       baseUrl: 'https://multimodalart-qwen-image-edit-fast.hf.space',
       endpoint: '/infer',
       buildPayload: (uploadedPath, fileName) => [
-        makeFileData(uploadedPath, fileName),
+        makeFileData('https://multimodalart-qwen-image-edit-fast.hf.space', uploadedPath, fileName),
         editInstruction,
         0,
         true,
@@ -510,7 +512,7 @@ export async function editPhotoDirectlyInBrowser(
       baseUrl: 'https://qwen-qwen-image-edit-2511.hf.space',
       endpoint: '/infer',
       buildPayload: (uploadedPath, fileName) => [
-        [makeGalleryItem(uploadedPath, fileName)],
+        [makeGalleryItem('https://qwen-qwen-image-edit-2511.hf.space', uploadedPath, fileName)],
         editInstruction,
         0,
         true,
@@ -526,7 +528,7 @@ export async function editPhotoDirectlyInBrowser(
       baseUrl: 'https://qwen-qwen-image-edit.hf.space',
       endpoint: '/infer',
       buildPayload: (uploadedPath, fileName) => [
-        makeFileData(uploadedPath, fileName),
+        makeFileData('https://qwen-qwen-image-edit.hf.space', uploadedPath, fileName),
         editInstruction,
         0,
         true,
@@ -541,7 +543,7 @@ export async function editPhotoDirectlyInBrowser(
       endpoint: '/infer',
       buildPayload: (uploadedPath, fileName) => [
         editInstruction,
-        [makeGalleryItem(uploadedPath, fileName)],
+        [makeGalleryItem('https://black-forest-labs-flux-2-klein-4b.hf.space', uploadedPath, fileName)],
         'Distilled (4 steps)',
         0,
         true,
@@ -558,7 +560,7 @@ export async function editPhotoDirectlyInBrowser(
       endpoint: '/generate',
       buildPayload: (uploadedPath, fileName) => [
         editInstruction,
-        [makeGalleryItem(uploadedPath, fileName)],
+        [makeGalleryItem('https://black-forest-labs-flux-2-klein-9b.hf.space', uploadedPath, fileName)],
         'Distilled (4 steps)',
         0,
         true,
@@ -570,11 +572,32 @@ export async function editPhotoDirectlyInBrowser(
       ],
       timeoutMs: 36000,
     },
+    {
+      baseUrl: 'https://sudemai-omnigen.hf.space',
+      endpoint: '/generate_image',
+      isCpu: true,
+      buildPayload: (uploadedPath, fileName) => [
+        `${editInstruction} <img><|image_1|></img>`,
+        makeFileData('https://sudemai-omnigen.hf.space', uploadedPath, fileName),
+        null,
+        null,
+        512,
+        512,
+        2.5,
+        1.6,
+        12,
+        Math.floor(Math.random() * 2147483647),
+        true,
+      ],
+      timeoutMs: 65000,
+    },
   ];
 
-  // Run sequentially to preserve ZeroGPU quota and avoid triggering runs limit
+  // Run sequentially to preserve ZeroGPU quota; skip remaining ZeroGPU Spaces after 2 quota hits,
+  // while still trying the non-ZeroGPU OmniGen CPU Space.
   let quotaHits = 0;
   for (const sp of editAttempts) {
+    if (quotaHits >= 2 && !sp.isCpu) continue;
     const out = await callGradioPhotoEditInBrowser(
       sp.baseUrl,
       sp.endpoint,
@@ -584,9 +607,8 @@ export async function editPhotoDirectlyInBrowser(
       sp.timeoutMs
     );
     if (out) return out;
-    if (isHfPhotoSpaceCoolingDown(sp.baseUrl)) {
+    if (!sp.isCpu && isHfPhotoSpaceCoolingDown(sp.baseUrl)) {
       quotaHits += 1;
-      if (quotaHits >= 2) break;
     }
   }
   return null;

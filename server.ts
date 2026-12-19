@@ -2611,6 +2611,7 @@ async function generateAiPhotoEditViaHuggingFace(
     timeoutMs: number;
     buildData: (uploadedPath: string) => any[];
     provider: string;
+    isCpu?: boolean;
   }
 
   const editSpaces: EditSpaceDef[] = [
@@ -2711,9 +2712,38 @@ async function generateAiPhotoEditViaHuggingFace(
       ],
       provider: 'FLUX.2-klein-9B',
     },
+    {
+      baseUrl: 'https://sudemai-omnigen.hf.space',
+      endpoint: '/generate_image',
+      timeoutMs: 65000,
+      isCpu: true,
+      buildData: (uploadedPath: string) => [
+        `${editInstruction} <img><|image_1|></img>`,
+        {
+          path: uploadedPath,
+          url: `https://sudemai-omnigen.hf.space/gradio_api/file=${uploadedPath}`,
+          orig_name: uploadName,
+          mime_type: sourceMime,
+          is_stream: false,
+          meta: { _type: 'gradio.FileData' },
+        },
+        null,
+        null,
+        512,
+        512,
+        2.5,
+        1.6,
+        12,
+        Math.floor(Math.random() * 2147483647),
+        true,
+      ],
+      provider: 'OmniGen-CPU',
+    },
   ];
 
-  const activeSpaces = editSpaces.filter((sp) => (hfEditSpaceCooldowns.get(sp.baseUrl) || 0) <= Date.now());
+  const activeSpaces = editSpaces.filter(
+    (sp) => sp.isCpu || (hfEditSpaceCooldowns.get(sp.baseUrl) || 0) <= Date.now()
+  );
   const spacesToRun = activeSpaces.length > 0 ? activeSpaces : editSpaces;
 
   const runEditSpace = async (sp: EditSpaceDef): Promise<{ buffer: Buffer; mimeType: string; provider: string }> => {
@@ -2761,8 +2791,11 @@ async function generateAiPhotoEditViaHuggingFace(
         const sseText = await sseRes.text();
         if (sseText.includes('event: error')) {
           const isZeroGpuQuota = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(sseText);
-          if (isZeroGpuQuota && !clientHfToken) {
-            hfEditSpaceCooldowns.set(sp.baseUrl, Date.now() + 2 * 60 * 1000);
+          if (!sp.isCpu && !clientHfToken) {
+            hfEditSpaceCooldowns.set(
+              sp.baseUrl,
+              Date.now() + (isZeroGpuQuota ? 2 * 60 * 1000 : 45 * 1000)
+            );
           }
           if (hIdx === 0 && headerAttempts.length > 1 && (/token|auth|unauthorized/i.test(sseText) || /data:\s*null/.test(sseText)) && !isZeroGpuQuota) continue;
           throw new Error('sse_event_error');
@@ -2791,18 +2824,17 @@ async function generateAiPhotoEditViaHuggingFace(
     }
   };
 
-  // Run sequentially to avoid triggering ZeroGPU runs limit across all editing Spaces at once
-  let consecutiveFastFails = 0;
+  // Run sequentially to avoid triggering ZeroGPU runs limit across all editing Spaces at once;
+  // on shared server IP fast-fail ZeroGPU after 2 quick quota hits, while still trying non-ZeroGPU CPU fallback.
+  let zeroGpuFastFails = 0;
   for (const sp of spacesToRun) {
+    if (zeroGpuFastFails >= 2 && !sp.isCpu) continue;
     const start = Date.now();
     try {
       return await runEditSpace(sp);
     } catch {
-      if (Date.now() - start < 4000) {
-        consecutiveFastFails += 1;
-        if (consecutiveFastFails >= 2) break;
-      } else {
-        consecutiveFastFails = 0;
+      if (!sp.isCpu && Date.now() - start < 4000) {
+        zeroGpuFastFails += 1;
       }
     }
   }
@@ -3513,6 +3545,7 @@ interface LiveVideoSpaceTier {
     duration: 3 | 5,
     quality: VideoQualityOption
   ) => unknown[];
+  isCpu?: boolean;
 }
 
 const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
@@ -3588,9 +3621,10 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     model: 'Lightricks/LTX-2.3-CPU',
     baseUrl: 'https://werecooking-ltx-2-3-cpu.hf.space',
     endpoint: '/generate',
-    timeoutMs: 65000,
+    timeoutMs: 85000,
     startPct: 25,
     endPct: 80,
+    isCpu: true,
     buildPayload: (wanPrompt, _aspectRatio, duration) => [
       wanPrompt,
       null,
@@ -3598,7 +3632,45 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
       0.6,
       false,
       duration <= 3 ? 2 : 3,
-      8,
+      6,
+      -1,
+    ],
+  },
+  {
+    model: 'Lightricks/LTX-2.3-CPU',
+    baseUrl: 'https://azsrs-ltx-2-3-cpu.hf.space',
+    endpoint: '/generate',
+    timeoutMs: 85000,
+    startPct: 26,
+    endPct: 80,
+    isCpu: true,
+    buildPayload: (wanPrompt, _aspectRatio, duration) => [
+      wanPrompt,
+      null,
+      [],
+      0.6,
+      false,
+      duration <= 3 ? 2 : 3,
+      6,
+      -1,
+    ],
+  },
+  {
+    model: 'Lightricks/LTX-2.3-CPU',
+    baseUrl: 'https://mahmoudahmed1997-ltx-2-3-cpu.hf.space',
+    endpoint: '/generate',
+    timeoutMs: 85000,
+    startPct: 27,
+    endPct: 80,
+    isCpu: true,
+    buildPayload: (wanPrompt, _aspectRatio, duration) => [
+      wanPrompt,
+      null,
+      [],
+      0.6,
+      false,
+      duration <= 3 ? 2 : 3,
+      6,
       -1,
     ],
   },
@@ -4021,11 +4093,13 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
       return;
     }
 
-    // 2. Try verified RUNNING Text-to-Video Spaces sequentially (hand off immediately to browser IP on ZeroGPU quota)
+    // 2. Try verified RUNNING Text-to-Video Spaces sequentially.
+    // On ZeroGPU quota limit, skip remaining ZeroGPU tiers immediately but STILL try non-ZeroGPU CPU Spaces.
     let quotaErrors = 0;
+    let sawZeroGpuQuota = false;
     for (const tier of LIVE_VIDEO_SPACE_TIERS) {
-      if (tier.baseUrl.includes('werecooking-ltx-2-3-cpu') && quotaErrors >= 2) {
-        break;
+      if (quotaErrors >= 2 && !tier.isCpu) {
+        continue;
       }
       const result = await generateViaLiveSpaceTier(
         tier,
@@ -4044,11 +4118,10 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
         job.model = tier.model;
         return;
       }
-      if (result?.quotaExceeded) {
+      if (result?.quotaExceeded && !tier.isCpu) {
         quotaErrors += 1;
         if (quotaErrors >= 2) {
-          job.quotaLimited = true;
-          break;
+          sawZeroGpuQuota = true;
         }
       }
     }
@@ -4070,6 +4143,9 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
       return;
     }
 
+    if (sawZeroGpuQuota) {
+      job.quotaLimited = true;
+    }
     job.status = 'failed';
     job.error = job.quotaLimited
       ? 'Server ZeroGPU quota reached; handing off to direct generation.'

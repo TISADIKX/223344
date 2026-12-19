@@ -2440,7 +2440,7 @@ export default function App() {
             } else {
               let activeJobId = startData?.jobId;
               let consecutiveServerErrors = 0;
-              for (let pollIdx = 0; activeJobId && !finalVideoUrl && pollIdx < 70; pollIdx++) {
+              for (let pollIdx = 0; activeJobId && !finalVideoUrl && pollIdx < 110; pollIdx++) {
                 if (isCancelled()) return;
                 await new Promise((r) => setTimeout(r, 900));
                 if (isCancelled()) return;
@@ -2564,11 +2564,45 @@ export default function App() {
                 0.6,
                 false,
                 selectedDuration <= 3 ? 2 : 3,
-                8,
+                6,
                 -1,
               ],
               startPct: 25,
-              timeoutMs: 65000,
+              timeoutMs: 85000,
+              isCpu: true,
+            },
+            {
+              baseUrl: 'https://azsrs-ltx-2-3-cpu.hf.space',
+              endpoint: '/generate',
+              payload: [
+                wanPrompt,
+                null,
+                [],
+                0.6,
+                false,
+                selectedDuration <= 3 ? 2 : 3,
+                6,
+                -1,
+              ],
+              startPct: 26,
+              timeoutMs: 85000,
+              isCpu: true,
+            },
+            {
+              baseUrl: 'https://mahmoudahmed1997-ltx-2-3-cpu.hf.space',
+              endpoint: '/generate',
+              payload: [
+                wanPrompt,
+                null,
+                [],
+                0.6,
+                false,
+                selectedDuration <= 3 ? 2 : 3,
+                6,
+                -1,
+              ],
+              startPct: 27,
+              timeoutMs: 85000,
               isCpu: true,
             },
             {
