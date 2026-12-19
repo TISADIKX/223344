@@ -277,10 +277,10 @@ body {
   }
 }
 
-/* Clean modern dashboard greeting typography */
+/* Clean modern display greeting typography */
 .hero-greeting {
-  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  letter-spacing: -0.022em;
+  font-family: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: -0.025em;
   font-weight: 500;
 }
 

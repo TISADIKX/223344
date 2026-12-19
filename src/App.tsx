@@ -3168,15 +3168,20 @@ export default function App() {
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.08, duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
-                  className="hero-greeting uppercase tracking-[0.03em] text-[24px] sm:text-3xl md:text-[38px] text-[#e8eaed] leading-[1.24] max-w-3xl break-words"
+                  className="hero-greeting text-[26px] sm:text-3xl md:text-[40px] text-[#e8eaed] leading-[1.2] max-w-3xl break-words"
                 >
-                  {`LET'S START, ${(
-                    currentUser?.name ||
-                    currentUser?.email?.split('@')[0] ||
-                    'GUEST'
-                  )
-                    .trim()
-                    .toUpperCase()}`}
+                  {(() => {
+                    if (!currentUser) return 'Ready to build?';
+                    const rawName = (
+                      currentUser.name ||
+                      currentUser.email?.split('@')[0] ||
+                      ''
+                    ).trim();
+                    const firstWord = rawName.split(/\s+/)[0] || '';
+                    if (!firstWord) return 'Ready to build?';
+                    const firstName = firstWord.charAt(0).toUpperCase() + firstWord.slice(1);
+                    return `Hey ${firstName}, ready to build?`;
+                  })()}
                 </motion.h1>
               </motion.div>
           ) : (
