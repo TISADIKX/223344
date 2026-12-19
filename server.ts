@@ -57,6 +57,7 @@ const XKIRO_IMAGE_GEN_MODELS = [
 
 const xkiroUnavailableCache = new Map<string, number>();
 const geminiUnavailableCache = new Map<string, number>();
+const hfEditSpaceCooldowns = new Map<string, number>();
 let hfInferenceCreditsCooldownUntil = 0;
 let hfPaidRouterCooldownUntil = 0;
 let hfZeroGpuCooldownUntil = 0;
@@ -343,7 +344,8 @@ app.post('/api/transcribe', async (req, res) => {
       clientHfToken,
       typeof transcriptHint === 'string' ? transcriptHint : undefined
     );
-    return res.json({ text: transcribed });
+    const tokensUsed = Math.max(100, Math.ceil(transcribed.length / 4) + 80);
+    return res.json({ text: transcribed, tokensUsed });
   } catch (err: any) {
     console.error('Transcription error:', err.message);
     return res.json({ text: typeof transcriptHint === 'string' ? transcriptHint.trim() : '' });
@@ -2400,38 +2402,37 @@ async function generateOrSubmitAiHordeImg2Img(
   const primarySource = normalizedSource || sourceBuffer;
 
   let hordeModels = [
+    "ICBINP - I Can't Believe It's Not Photography",
+    'AbsoluteReality',
     'Deliberate',
     'Realistic Vision',
-    "ICBINP - I Can't Believe It's Not Photography",
-    'Edge Of Realism',
-    'majicMIX realistic',
     'stable_diffusion',
   ];
   try {
     const modelsRes = await fetch('https://stablehorde.net/api/v2/status/models?type=image', {
-      signal: AbortSignal.timeout(2200),
+      signal: AbortSignal.timeout(2500),
     });
     if (modelsRes.ok) {
       const list: any[] = await modelsRes.json();
-      const fastReal = list
+      const activeReal = list
         .filter(
           (m) =>
             m?.count > 0 &&
             typeof m?.name === 'string' &&
-            !/inpaint|xl|pony|flux/i.test(m.name) &&
+            !/inpaint|nsfw|furry|pony|anime|hentai|krea|flux|xl|turbo/i.test(m.name) &&
             /edge of realism|majicmix|realistic vision|icbinp|deliberate|ether real|epic diffusion|dreamshaper|absolutereality|stable_diffusion/i.test(
               m.name
             ) &&
-            Number(m?.eta ?? 999) <= 45
+            Number(m?.eta ?? 999) <= 240
         )
-        .sort((a, b) => Number(a.queued) - Number(b.queued) || Number(a.eta) - Number(b.eta))
+        .sort((a, b) => Number(a.eta ?? 999) - Number(b.eta ?? 999) || Number(a.queued ?? 999) - Number(b.queued ?? 999))
         .slice(0, 6)
         .map((m) => m.name as string);
-      if (fastReal.length > 0) {
-        if (!fastReal.includes('stable_diffusion')) {
-          fastReal.push('stable_diffusion');
+      if (activeReal.length > 0) {
+        if (!activeReal.includes('stable_diffusion')) {
+          activeReal.push('stable_diffusion');
         }
-        hordeModels = fastReal;
+        hordeModels = activeReal;
       }
     }
   } catch {}
@@ -2524,10 +2525,10 @@ async function generateOrSubmitAiHordeImg2Img(
         }
         const waitSec = Number(checkJson?.wait_time ?? 0);
         const queuePos = Number(checkJson?.queue_position ?? 0);
-        if (waitSec > 180 || queuePos > 160) {
+        if (waitSec > 300 || queuePos > 250) {
           return { buffer: null };
         }
-        if (waitSec > 60 && queuePos > 60) {
+        if (waitSec > 90 && queuePos > 80) {
           return { buffer: null, jobId };
         }
       } catch {}
@@ -2602,15 +2603,12 @@ async function generateAiPhotoEditViaHuggingFace(
     }
   }
 
-  if (!clientHfToken && isHfZeroGpuInCooldown()) {
-    return null;
-  }
-
-  // 2. Race live Photo-Editing Gradio Spaces in parallel (both with HF token and anonymous fallback on 401/403)
+  // 2. Race live Photo-Editing Gradio Spaces in parallel (per-space cooldown so one failing Space never blocks FLUX.1-Kontext-dev)
   const authHeaders: Record<string, string> = token
     ? { Authorization: `Bearer ${token}`, 'X-HF-Token': token }
     : {};
-  const seed = Math.floor(Math.random() * 2147483647);
+  const uploadExt = sourceMime.includes('png') ? 'png' : sourceMime.includes('webp') ? 'webp' : 'jpg';
+  const uploadName = `photo.${uploadExt}`;
 
   interface EditSpaceDef {
     baseUrl: string;
@@ -2624,9 +2622,9 @@ async function generateAiPhotoEditViaHuggingFace(
     {
       baseUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
       endpoint: '/infer',
-      timeoutMs: 7500,
+      timeoutMs: 32000,
       buildData: (uploadedPath: string) => [
-        { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        { path: uploadedPath, orig_name: uploadName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
         editInstruction,
         0,
         true,
@@ -2638,9 +2636,9 @@ async function generateAiPhotoEditViaHuggingFace(
     {
       baseUrl: 'https://multimodalart-qwen-image-edit-fast.hf.space',
       endpoint: '/infer',
-      timeoutMs: 7500,
+      timeoutMs: 22000,
       buildData: (uploadedPath: string) => [
-        { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        { path: uploadedPath, orig_name: uploadName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
         editInstruction,
         0,
         true,
@@ -2653,9 +2651,9 @@ async function generateAiPhotoEditViaHuggingFace(
     {
       baseUrl: 'https://qwen-qwen-image-edit.hf.space',
       endpoint: '/infer',
-      timeoutMs: 7500,
+      timeoutMs: 26000,
       buildData: (uploadedPath: string) => [
-        { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        { path: uploadedPath, orig_name: uploadName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
         editInstruction,
         0,
         true,
@@ -2667,6 +2665,9 @@ async function generateAiPhotoEditViaHuggingFace(
     },
   ];
 
+  const activeSpaces = editSpaces.filter((sp) => (hfEditSpaceCooldowns.get(sp.baseUrl) || 0) <= Date.now());
+  const spacesToRun = activeSpaces.length > 0 ? activeSpaces : editSpaces;
+
   const runEditSpace = async (sp: EditSpaceDef): Promise<{ buffer: Buffer; mimeType: string; provider: string }> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), sp.timeoutMs);
@@ -2675,7 +2676,7 @@ async function generateAiPhotoEditViaHuggingFace(
       for (let hIdx = 0; hIdx < headerAttempts.length; hIdx++) {
         const hdrs = headerAttempts[hIdx];
         const form = new FormData();
-        form.append('files', new Blob([new Uint8Array(sourceBuffer)], { type: sourceMime || 'image/jpeg' }), 'photo.jpg');
+        form.append('files', new Blob([new Uint8Array(sourceBuffer)], { type: sourceMime || 'image/jpeg' }), uploadName);
         const upRes = await fetch(`${sp.baseUrl}/gradio_api/upload`, {
           method: 'POST',
           headers: hdrs,
@@ -2713,7 +2714,7 @@ async function generateAiPhotoEditViaHuggingFace(
         if (sseText.includes('event: error')) {
           const isZeroGpuQuota = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(sseText);
           if (isZeroGpuQuota && !clientHfToken) {
-            markHfZeroGpuExhausted();
+            hfEditSpaceCooldowns.set(sp.baseUrl, Date.now() + 2 * 60 * 1000);
           }
           if (hIdx === 0 && headerAttempts.length > 1 && /token|auth|unauthorized/i.test(sseText) && !isZeroGpuQuota) continue;
           throw new Error('sse_event_error');
@@ -2743,7 +2744,7 @@ async function generateAiPhotoEditViaHuggingFace(
   };
 
   try {
-    return await Promise.any(editSpaces.map((sp) => runEditSpace(sp)));
+    return await Promise.any(spacesToRun.map((sp) => runEditSpace(sp)));
   } catch {
     return null;
   }
@@ -4801,6 +4802,10 @@ app.post('/api/live-voice', async (req, res) => {
     }
 
     const cleanReply = sanitizeSpeechSynthesisText(aiReply.content) || aiReply.content.trim();
+    const liveVoiceTokensUsed = Math.max(
+      200,
+      Math.ceil((spokenTranscript.length + cleanReply.length) / 4) + (audioData ? 140 : 100)
+    );
 
     if (skipTts) {
       return res.json({
@@ -4811,6 +4816,7 @@ app.post('/api/live-voice', async (req, res) => {
         chatProvider: aiReply.provider,
         ttsProvider: 'deferred',
         modelUsed: aiReply.modelUsed,
+        tokensUsed: liveVoiceTokensUsed,
       });
     }
 
@@ -4836,6 +4842,7 @@ app.post('/api/live-voice', async (req, res) => {
       chatProvider: aiReply.provider,
       ttsProvider: (ttsRes as any).provider || 'browser-speech',
       modelUsed: (ttsRes as any).modelUsed || aiReply.modelUsed,
+      tokensUsed: liveVoiceTokensUsed,
     });
   } catch (err: any) {
     console.error('Live voice endpoint error:', err?.message || err);

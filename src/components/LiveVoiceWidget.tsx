@@ -8,7 +8,7 @@ interface LiveVoiceWidgetProps {
   onToggle: () => void;
   genSettings: GenerationSettings;
   historyMessages: Message[];
-  onAppendTurn?: (userText: string, assistantText: string) => void;
+  onAppendTurn?: (userText: string, assistantText: string, tokensUsed?: number) => void;
 }
 
 interface WordSpan {
@@ -116,11 +116,13 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const wsReadyRef = useRef(false);
   const wsInputTranscriptRef = useRef('');
+  const wsPendingUserTranscriptRef = useRef('');
   const wsOutputTranscriptRef = useRef('');
   const wsWordRevealRafRef = useRef<number | null>(null);
   const wsTurnCompleteRef = useRef(false);
   const wsLastWordRevealTimeRef = useRef(0);
   const usingFallbackHttpRef = useRef(false);
+  const onAppendTurnRef = useRef(onAppendTurn);
 
   // Shared / HTTP fallback refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -169,6 +171,10 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
   useEffect(() => {
     historyRef.current = historyMessages;
   }, [historyMessages]);
+
+  useEffect(() => {
+    onAppendTurnRef.current = onAppendTurn;
+  }, [onAppendTurn]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -351,14 +357,18 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
 
     const audioDone = !outCtx || outCtx.currentTime >= nextStartTimeRef.current - 0.03;
     if (wsTurnCompleteRef.current && audioDone) {
-      const finalUser = wsInputTranscriptRef.current.trim();
+      const finalUser = (wsPendingUserTranscriptRef.current || wsInputTranscriptRef.current).trim();
       const finalAi = wsOutputTranscriptRef.current.trim();
       if (finalAi) {
         setActiveWordIdx(totalWords - 1);
-        if (finalUser) {
-          onAppendTurn?.(finalUser, finalAi);
-        }
+        const wsTokens = Math.max(
+          220,
+          Math.ceil((finalUser.length + finalAi.length) / 4) + 160
+        );
+        onAppendTurnRef.current?.(finalUser, finalAi, wsTokens);
       }
+      wsPendingUserTranscriptRef.current = '';
+      wsOutputTranscriptRef.current = '';
       wsTurnCompleteRef.current = false;
       setPhaseSync('listening');
       wsWordRevealRafRef.current = null;
@@ -580,7 +590,10 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
 
         if (msg?.type === 'turn_complete') {
           wsTurnCompleteRef.current = true;
-          // Clear user input transcript buffer so next question starts clean
+          // Preserve this turn's user transcript for saving/token deduction before clearing buffer for next question
+          if (wsInputTranscriptRef.current.trim()) {
+            wsPendingUserTranscriptRef.current = wsInputTranscriptRef.current.trim();
+          }
           wsInputTranscriptRef.current = '';
           ensureWsRevealRunning();
           return;
@@ -871,7 +884,11 @@ export const LiveVoiceWidget: React.FC<LiveVoiceWidgetProps> = ({
       setAssistantText('');
       setActiveWordIdx(-1);
       submittingRef.current = false;
-      onAppendTurn?.(userLine, assistantLine);
+      const httpTokens =
+        typeof data?.tokensUsed === 'number' && data.tokensUsed > 0
+          ? data.tokensUsed
+          : Math.max(200, Math.ceil((userLine.length + assistantLine.length) / 4) + 120);
+      onAppendTurnRef.current?.(userLine, assistantLine, httpTokens);
 
       await playAssistantAudio(
         assistantLine,

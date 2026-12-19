@@ -19,8 +19,8 @@ import {
   Video as VideoIcon,
   VideoOff,
   AlertCircle,
-  Upload,
-  Images,
+  Paperclip,
+  ImagePlus,
   X,
 } from 'lucide-react';
 import { HistorySidebar } from './components/HistorySidebar';
@@ -160,8 +160,10 @@ const loadSavedGenerationSettings = (): GenerationSettings => {
 const MAX_VOICE_SECONDS = 300; // 5 minutes max voice recording duration
 const DAILY_TOKEN_LIMIT = 100_000; // 100k daily token allowance per logged-in user
 const TOKEN_RESET_INTERVAL_MS = 24 * 60 * 60 * 1000; // Resets every 24 hours
-const PHOTO_TOKEN_COST = 500; // 500 tokens per photo generation
+const PHOTO_TOKEN_COST = 500; // 500 tokens per photo generation or edit
 const VIDEO_TOKEN_COST = 1_000; // 1k tokens per video generation
+const LIVE_VOICE_BASE_COST = 200; // base tokens per live voice turn
+const VOICE_TRANSCRIBE_TOKEN_COST = 100; // base tokens per voice note transcription
 
 const getTokenStorageKey = (email: string) =>
   `gutiai_token_allowance_${email.trim().toLowerCase()}`;
@@ -378,6 +380,7 @@ export default function App() {
   const sessionsRef = useRef<ChatSession[]>([]);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeScopeRef = useRef<string | null>(null);
+  const currentUserRef = useRef<UserAccount | null>(null);
 
   useEffect(() => {
     sessionsRef.current = sessions;
@@ -564,15 +567,20 @@ export default function App() {
     return () => clearInterval(interval);
   }, [currentUser]);
 
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
   const recordTokenUsage = (deltaTokens: number) => {
-    if (!currentUser?.email || deltaTokens <= 0) return;
-    const base = loadOrCreateUserAllowance(currentUser.email);
+    const activeEmail = currentUserRef.current?.email || currentUser?.email;
+    if (!activeEmail || deltaTokens <= 0) return;
+    const base = loadOrCreateUserAllowance(activeEmail);
     const updated: UserTokenAllowance = {
       ...base,
       usedTokens: Math.min(DAILY_TOKEN_LIMIT, base.usedTokens + Math.max(1, Math.round(deltaTokens))),
     };
     try {
-      localStorage.setItem(getTokenStorageKey(currentUser.email), JSON.stringify(updated));
+      localStorage.setItem(getTokenStorageKey(activeEmail), JSON.stringify(updated));
     } catch (_e) {}
     setTokenAllowance(updated);
     setNowTick(Date.now());
@@ -822,18 +830,21 @@ export default function App() {
         p
       );
 
-    const explicitPhotoEdit =
-      (hasAttachedImages || hasPreviousPhotoInChat) &&
-      !isPhotoAnalysisOnly &&
-      !asksForCodeOrFile &&
-      (/\b(?:edit|change|modify|replace|remove|delete|erase|add|put|give|wear|apply|turn|make|convert|recolor|darken|brighten|crop|rotate|flip|blur|sharpen|enhance|upscale|retouch|restore|filter|style|swap|fix|adjust)\b/i.test(
+    const hasEditVerb =
+      /\b(?:edit|change|modify|replace|remove|delete|erase|add|put|give|wear|apply|turn|make|convert|recolor|darken|brighten|crop|rotate|flip|blur|sharpen|enhance|upscale|retouch|restore|filter|style|swap|fix|adjust)\b/i.test(
         p
       ) ||
-        /\b(?:black\s*(?:&|and)?\s*white|b&w|grayscale|greyscale|sepia|vintage|remove\s+background|blur\s+(?:the\s+)?background|anime|cartoon|watercolor|oil\s+painting|cyberpunk|sunset|warm|cooler|brighter|darker)\b/i.test(
-          p
-        ));
+      /\b(?:black\s*(?:&|and)?\s*white|b&w|grayscale|greyscale|sepia|vintage|remove\s+background|blur\s+(?:the\s+)?background|anime|cartoon|watercolor|oil\s+painting|cyberpunk|sunset|warm|cooler|brighter|darker)\b/i.test(
+        p
+      );
 
-    if ((explicitPhotoGen || explicitPhotoEdit) && !isPhotoAnalysisOnly && !asksForCodeOrFile) {
+    const explicitPhotoEdit =
+      (hasAttachedImages || hasPreviousPhotoInChat) &&
+      !asksForCodeOrFile &&
+      hasEditVerb &&
+      (!isPhotoAnalysisOnly || /\b(?:edit|remove|delete|erase|replace|change|add|swap|recolor)\b/i.test(p));
+
+    if ((explicitPhotoGen && !isPhotoAnalysisOnly && !asksForCodeOrFile) || explicitPhotoEdit) {
       return 'photo';
     }
 
@@ -1674,10 +1685,19 @@ export default function App() {
     setThinkingLabel('Thinking...');
   };
 
-  const handleAppendLiveVoiceTurn = (userText: string, assistantText: string) => {
+  const handleAppendLiveVoiceTurn = (userText: string, assistantText: string, tokensUsed?: number) => {
     const cleanUser = userText.trim();
     const cleanAssistant = assistantText.trim();
     if (!cleanUser && !cleanAssistant) return;
+
+    const voiceTokens =
+      typeof tokensUsed === 'number' && tokensUsed > 0
+        ? tokensUsed
+        : Math.max(
+            LIVE_VOICE_BASE_COST,
+            Math.ceil((cleanUser.length + cleanAssistant.length) / 4) + 160
+          );
+    recordTokenUsage(voiceTokens);
 
     const added: Message[] = [];
     if (cleanUser) added.push({ role: 'user', content: cleanUser });
@@ -1685,7 +1705,7 @@ export default function App() {
 
     setMessages((prev) => {
       const next = [...prev, ...added];
-      if (currentUser) {
+      if (currentUserRef.current || currentUser) {
         let sessId = activeSessionIdRef.current;
         if (!sessId) {
           sessId = 'chat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -1752,7 +1772,7 @@ export default function App() {
     let referencedPreviousPhoto: { data: string; mimeType: string; aspectRatio?: PhotoAspectRatio } | null = null;
     if (
       attachedImagesForPhotoEdit.length === 0 &&
-      /\b(?:this|the|that|previous|last|above)\s+(?:photo|image|picture|one)\b|\b(?:edit|change|modify|replace|remove|delete|erase|add|put|turn|make|crop|rotate|flip|filter|enhance|fix|recolor|darken|brighten)\s+(?:it|the|his|her|their|my|this|that)\b|\b(?:black\s*(?:&|and)?\s*white|grayscale|greyscale|sepia|vintage|blur\s+(?:the\s+)?background)\b/i.test(
+      /\b(?:this|the|that|previous|last|above)\s+(?:photo|image|picture|one)\b|\b(?:edit|change|modify|replace|remove|delete|erase|add|put|turn|make|crop|rotate|flip|filter|enhance|fix|recolor|darken|brighten|swap)\b|\b(?:black\s*(?:&|and)?\s*white|grayscale|greyscale|sepia|vintage|blur\s+(?:the\s+)?background)\b/i.test(
         text
       )
     ) {
@@ -1863,6 +1883,14 @@ export default function App() {
               handleRenameSession(currentSessionId, spoken.slice(0, 36));
             }
           }
+          const transcribeTokens =
+            typeof data?.tokensUsed === 'number' && data.tokensUsed > 0
+              ? data.tokensUsed
+              : Math.max(
+                  VOICE_TRANSCRIBE_TOKEN_COST,
+                  Math.ceil(spoken.length / 4) + Math.round((currentVoice.durationSeconds || 3) * 15)
+                );
+          recordTokenUsage(transcribeTokens);
         }
       } catch {
         if (isCancelled()) return;
@@ -1994,7 +2022,7 @@ export default function App() {
               ...(sourceImagePayload ? { sourceImage: sourceImagePayload } : {}),
               ...(additionalImagesPayload ? { additionalImages: additionalImagesPayload } : {}),
             }),
-            signal: makeRequestSignal(reqController, isPhotoEditRequest ? 65000 : 45000),
+            signal: makeRequestSignal(reqController, isPhotoEditRequest ? 75000 : 45000),
           });
           if (isCancelled()) return;
 
@@ -3175,9 +3203,15 @@ export default function App() {
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.08, duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
-                  className="hero-greeting text-[26px] sm:text-4xl md:text-[42px] text-[#e8eaed] leading-[1.22] max-w-3xl"
+                  className="hero-greeting uppercase tracking-[0.03em] text-[24px] sm:text-3xl md:text-[38px] text-[#e8eaed] leading-[1.24] max-w-3xl break-words"
                 >
-                  What would you like to explore today?
+                  {`LET'S START, ${(
+                    currentUser?.name ||
+                    currentUser?.email?.split('@')[0] ||
+                    'GUEST'
+                  )
+                    .trim()
+                    .toUpperCase()}`}
                 </motion.h1>
               </motion.div>
           ) : (
@@ -3196,47 +3230,54 @@ export default function App() {
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full`}
                 >
                   {msg.role === 'user' ? (
-                    <div className="max-w-[85%] sm:max-w-[75%] flex flex-col items-end">
-                      <div
-                        className="w-full chat-message-font bg-[#1b365d] text-[#f3f6fc] px-4 py-2.5 rounded-[22px] text-[15px] leading-relaxed break-words border border-[#2c4d7c]/45 space-y-2.5 shadow-sm"
-                      >
-                        {msg.attachments && msg.attachments.length > 0 && (
-                          <div className="flex flex-wrap gap-2 pt-0.5 pb-0.5">
-                            {msg.attachments.map((att, aIdx) =>
-                              att.type === 'audio' ? (
-                                <VoiceAudioPlayer
-                                  key={aIdx}
-                                  src={att.previewUrl}
-                                  durationSeconds={att.durationSeconds}
-                                />
-                              ) : (
-                                <div key={aIdx} className="relative rounded-xl overflow-hidden border border-white/10 bg-black/40">
-                                  {att.type === 'image' && att.previewUrl?.trim() ? (
-                                    <img 
-                                      src={att.previewUrl.trim()} 
-                                      alt={att.name} 
-                                      className="w-24 h-24 sm:w-28 sm:h-28 object-cover" 
-                                    />
-                                  ) : att.type === 'image' ? (
-                                    <div className="w-24 h-24 sm:w-28 sm:h-28 flex flex-col items-center justify-center bg-[#202020] p-2 text-center">
-                                      <ImageIcon className="w-6 h-6 text-sky-400 mb-1" strokeWidth={1.75} />
-                                      <span className="text-[10px] text-gray-300 truncate max-w-[88px]">{att.name}</span>
-                                    </div>
-                                  ) : (
-                                    <div className="w-40 h-28 flex flex-col items-center justify-center bg-[#202020] p-2 text-center">
-                                      <VideoIcon className="w-7 h-7 text-emerald-400 mb-1" strokeWidth={1.75} />
-                                      <span className="text-[11px] text-gray-300 truncate max-w-[130px]">{att.name}</span>
-                                    </div>
-                                  )}
+                    <div className="max-w-[85%] sm:max-w-[75%] flex flex-col items-end gap-1.5">
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          {msg.attachments.map((att, aIdx) =>
+                            att.type === 'audio' ? (
+                              <VoiceAudioPlayer
+                                key={aIdx}
+                                src={att.previewUrl}
+                                durationSeconds={att.durationSeconds}
+                              />
+                            ) : (
+                              <div
+                                key={aIdx}
+                                className="flex items-center gap-2 rounded-xl bg-[#222327] border border-white/[0.1] p-1 pr-2.5 max-w-[230px] shadow-sm"
+                              >
+                                {att.type === 'image' && att.previewUrl?.trim() ? (
+                                  <img
+                                    src={att.previewUrl.trim()}
+                                    alt={att.name}
+                                    className="w-8 h-8 rounded-lg object-cover bg-black/40 shrink-0"
+                                  />
+                                ) : att.type === 'image' ? (
+                                  <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-300 flex items-center justify-center shrink-0">
+                                    <ImageIcon className="w-4 h-4" strokeWidth={1.75} />
+                                  </div>
+                                ) : (
+                                  <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                                    <VideoIcon className="w-4 h-4" strokeWidth={1.75} />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <p className="text-[12px] font-medium text-[#e8eaed] truncate leading-tight">
+                                    {att.name}
+                                  </p>
+                                  <p className="text-[10px] text-[#8e9299] leading-tight capitalize">
+                                    {att.type}
+                                  </p>
                                 </div>
-                              )
-                            )}
-                          </div>
-                        )}
-                        {msg.content && (
-                          <div className="whitespace-pre-wrap">{msg.content}</div>
-                        )}
-                      </div>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+                      {msg.content && (
+                        <div className="w-fit max-w-full chat-message-font bg-[#1b365d] text-[#f3f6fc] px-3.5 py-2 rounded-[18px] text-[14.5px] leading-snug break-words border border-[#2c4d7c]/45 shadow-sm whitespace-pre-wrap">
+                          {msg.content}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="max-w-full w-full ai-output text-[#eceeef] px-1 py-0.5 text-[15.5px]">
@@ -3617,29 +3658,41 @@ export default function App() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 4, scale: 0.97 }}
               transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute left-0 bottom-14 sm:bottom-16 bg-[#252525] rounded-2xl p-1 shadow-2xl z-30 w-48 border border-white/10 origin-bottom-left"
+              className="absolute left-0 bottom-14 sm:bottom-16 bg-[#1e1f22] rounded-2xl p-1.5 shadow-[0_14px_38px_rgba(0,0,0,0.62)] z-30 w-[238px] border border-white/[0.1] origin-bottom-left space-y-0.5"
             >
               <button 
                 id="upload-file-btn" 
+                type="button"
                 onClick={() => {
                   docFileInputRef.current?.click();
                   setShowUploadMenu(false);
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
+                className="w-full flex items-center gap-3 px-2.5 py-2.5 hover:bg-white/[0.07] active:bg-white/[0.1] rounded-xl transition-colors text-left cursor-pointer group"
               >
-                <Upload className="w-4 h-4 text-[#9e9e9e] shrink-0" strokeWidth={1.75} />
-                <span>Upload file</span>
+                <span className="w-8 h-8 rounded-lg bg-white/[0.06] group-hover:bg-white/[0.1] text-[#e8eaed] flex items-center justify-center shrink-0 transition-colors">
+                  <Paperclip className="w-[16px] h-[16px]" strokeWidth={1.8} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13.5px] font-medium text-[#f1f3f4] leading-tight">Upload file</p>
+                  <p className="text-[11px] text-[#8e9299] leading-tight mt-0.5">Choose from your device</p>
+                </div>
               </button>
               <button 
                 id="upload-media-btn" 
+                type="button"
                 onClick={() => {
                   mediaFileInputRef.current?.click();
                   setShowUploadMenu(false);
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
+                className="w-full flex items-center gap-3 px-2.5 py-2.5 hover:bg-white/[0.07] active:bg-white/[0.1] rounded-xl transition-colors text-left cursor-pointer group"
               >
-                <Images className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
-                <span>Photo & video</span>
+                <span className="w-8 h-8 rounded-lg bg-sky-500/15 group-hover:bg-sky-500/20 text-sky-300 flex items-center justify-center shrink-0 transition-colors">
+                  <ImagePlus className="w-[16px] h-[16px]" strokeWidth={1.8} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13.5px] font-medium text-[#f1f3f4] leading-tight">Photo & video</p>
+                  <p className="text-[11px] text-[#8e9299] leading-tight mt-0.5">Pick images or video clips</p>
+                </div>
               </button>
             </motion.div>
           )}
@@ -3888,6 +3941,10 @@ export default function App() {
                       type="button"
                       whileTap={{ scale: 0.92 }}
                       onClick={() => {
+                        if (!currentUser) {
+                          setShowLoginModal(true);
+                          return;
+                        }
                         setShowUploadMenu(false);
                         setIsLiveVoiceActive((prev) => !prev);
                       }}

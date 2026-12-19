@@ -15,7 +15,7 @@ interface LiveVoiceModalProps {
   onClose: () => void;
   genSettings: GenerationSettings;
   historyMessages: Message[];
-  onAppendVoiceTurn?: (userText: string, assistantText: string) => void;
+  onAppendVoiceTurn?: (userText: string, assistantText: string, tokensUsed?: number) => void;
 }
 
 export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
@@ -299,7 +299,11 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
         ]);
         setInterimText('');
         submittingRef.current = false;
-        onAppendVoiceTurn?.(userLine, assistantLine);
+        const turnTokens =
+          typeof data?.tokensUsed === 'number' && data.tokensUsed > 0
+            ? data.tokensUsed
+            : Math.max(200, Math.ceil((userLine.length + assistantLine.length) / 4) + 120);
+        onAppendVoiceTurn?.(userLine, assistantLine, turnTokens);
         await playAssistantReply(assistantLine, data?.audioDataUrl);
       } else {
         submittingRef.current = false;

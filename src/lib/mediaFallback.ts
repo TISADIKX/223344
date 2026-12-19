@@ -247,15 +247,16 @@ async function callGradioPhotoInBrowser(
   spaceBaseUrl: string,
   dataPayload: unknown[],
   endpointPath: string,
-  timeoutMs: number
+  timeoutMs: number,
+  skipCooldownCheck: boolean = false
 ): Promise<string | null> {
-  if (Date.now() < hfZeroGpuClientCooldownUntil) return null;
+  if (!skipCooldownCheck && Date.now() < hfZeroGpuClientCooldownUntil) return null;
   try {
     const postRes = await fetch(`${spaceBaseUrl}/gradio_api/call${endpointPath}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: dataPayload }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(10000),
     });
     if (!postRes.ok) return null;
     const postJson: any = await postRes.json();
@@ -269,8 +270,8 @@ async function callGradioPhotoInBrowser(
 
     const text = await sseRes.text();
     if (text.includes('event: error')) {
-      if (/ZeroGPU quota|exceeded your.*quota|runs limit/i.test(text)) {
-        hfZeroGpuClientCooldownUntil = Date.now() + 10 * 60 * 1000;
+      if (!skipCooldownCheck && /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(text)) {
+        hfZeroGpuClientCooldownUntil = Date.now() + 2 * 60 * 1000;
       }
       return null;
     }
@@ -369,15 +370,15 @@ async function submitAiHordePhotoInBrowser(
     : undefined;
 
   let models = [
+    "ICBINP - I Can't Believe It's Not Photography",
+    'AbsoluteReality',
     'Deliberate',
-    'SwamPonyXL',
-    'Rev Animated',
     'Realistic Vision',
     'stable_diffusion',
   ];
   try {
     const modelsRes = await fetch('https://stablehorde.net/api/v2/status/models?type=image', {
-      signal: AbortSignal.timeout(2200),
+      signal: AbortSignal.timeout(2500),
     });
     if (modelsRes.ok) {
       const list: any[] = await modelsRes.json();
@@ -386,16 +387,19 @@ async function submitAiHordePhotoInBrowser(
           (m) =>
             m?.count > 0 &&
             typeof m?.name === 'string' &&
-            !/inpaint/i.test(m.name) &&
-            /edge of realism|majicmix|realistic vision|icbinp|deliberate|ether real|realism|epic|dreamshaper|rev animated|stable_diffusion/i.test(
+            !/inpaint|nsfw|furry|pony|anime|hentai|krea|flux|xl|turbo/i.test(m.name) &&
+            /edge of realism|majicmix|realistic vision|icbinp|deliberate|ether real|realism|epic|dreamshaper|absolutereality|stable_diffusion/i.test(
               m.name
             ) &&
-            Number(m?.eta ?? 999) <= 45
+            Number(m?.eta ?? 999) <= 240
         )
-        .sort((a, b) => Number(a.eta) - Number(b.eta) || Number(a.queued) - Number(b.queued))
+        .sort((a, b) => Number(a.eta ?? 999) - Number(b.eta ?? 999) || Number(a.queued ?? 999) - Number(b.queued ?? 999))
         .slice(0, 6)
         .map((m) => m.name as string);
       if (fastReal.length > 0) {
+        if (!fastReal.includes('stable_diffusion')) {
+          fastReal.push('stable_diffusion');
+        }
         models = fastReal;
       }
     }
@@ -596,16 +600,18 @@ async function callGradioPhotoEditInBrowser(
   endpointPath: string,
   sourceBlob: Blob,
   sourceMime: string,
-  buildPayload: (uploadedPath: string) => unknown[],
+  buildPayload: (uploadedPath: string, fileName: string) => unknown[],
   timeoutMs: number
 ): Promise<string | null> {
   try {
+    const ext = sourceMime.includes('png') ? 'png' : sourceMime.includes('webp') ? 'webp' : 'jpg';
+    const fileName = `photo.${ext}`;
     const form = new FormData();
-    form.append('files', sourceBlob, 'photo.jpg');
+    form.append('files', sourceBlob, fileName);
     const upRes = await fetch(`${spaceBaseUrl}/gradio_api/upload`, {
       method: 'POST',
       body: form,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(12000),
     });
     if (!upRes.ok) return null;
     const uploadedPaths: any = await upRes.json();
@@ -614,9 +620,10 @@ async function callGradioPhotoEditInBrowser(
 
     return await callGradioPhotoInBrowser(
       spaceBaseUrl,
-      buildPayload(uploadedPath),
+      buildPayload(uploadedPath, fileName),
       endpointPath,
-      timeoutMs
+      timeoutMs,
+      true
     );
   } catch {
     return null;
@@ -646,7 +653,6 @@ export async function editPhotoDirectlyInBrowser(
     sourceBlob = null;
   }
 
-  const seed = Math.floor(Math.random() * 2147483647);
   const racers: Array<Promise<string>> = [
     submitAiHordePhotoInBrowser(finalPrompt, aspectRatio, sourceBase64, strength).then((u) => {
       if (!u) throw new Error('horde_edit_empty');
@@ -661,15 +667,15 @@ export async function editPhotoDirectlyInBrowser(
         '/infer',
         sourceBlob,
         sourceMime,
-        (uploadedPath) => [
-          { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        (uploadedPath, fileName) => [
+          { path: uploadedPath, orig_name: fileName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
           editInstruction,
           0,
           true,
           2.5,
           12,
         ],
-        22000
+        34000
       ).then((u) => {
         if (!u) throw new Error('kontext_edit_empty');
         return u;
@@ -679,8 +685,8 @@ export async function editPhotoDirectlyInBrowser(
         '/infer',
         sourceBlob,
         sourceMime,
-        (uploadedPath) => [
-          { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        (uploadedPath, fileName) => [
+          { path: uploadedPath, orig_name: fileName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
           editInstruction,
           0,
           true,
@@ -688,7 +694,7 @@ export async function editPhotoDirectlyInBrowser(
           4,
           false,
         ],
-        18000
+        24000
       ).then((u) => {
         if (!u) throw new Error('qwen_fast_edit_empty');
         return u;
@@ -698,8 +704,8 @@ export async function editPhotoDirectlyInBrowser(
         '/infer',
         sourceBlob,
         sourceMime,
-        (uploadedPath) => [
-          { path: uploadedPath, orig_name: 'photo.jpg', mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
+        (uploadedPath, fileName) => [
+          { path: uploadedPath, orig_name: fileName, mime_type: sourceMime, meta: { _type: 'gradio.FileData' } },
           editInstruction,
           0,
           true,
@@ -707,7 +713,7 @@ export async function editPhotoDirectlyInBrowser(
           12,
           false,
         ],
-        20000
+        28000
       ).then((u) => {
         if (!u) throw new Error('qwen_edit_empty');
         return u;

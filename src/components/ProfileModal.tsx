@@ -627,7 +627,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       </motion.div>
                     )}
 
-                    {/* ---------------- MANAGE ACCOUNT (COMPACT) ---------------- */}
+                    {/* ---------------- MANAGE ACCOUNT ---------------- */}
                     {subView === 'account' && (
                       <motion.div
                         key="account"
@@ -635,97 +635,90 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         animate={{ opacity: 1, x: 0 }}
                         exit={{ opacity: 0, x: 12 }}
                         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                        className="max-w-[390px] mx-auto space-y-3"
+                        className="space-y-5"
                       >
                         {currentUser ? (
                           <>
-                            {/* Compact Profile Header */}
-                            <div className="bg-[#171719] rounded-2xl p-3 flex items-center gap-3">
+                            <div className="bg-[#171719] rounded-[24px] p-5 flex items-center gap-4">
                               {currentUser.avatarUrl?.trim() ? (
                                 <img
                                   src={currentUser.avatarUrl.trim()}
                                   alt={currentUser.name}
                                   referrerPolicy="no-referrer"
-                                  className="w-10 h-10 rounded-full object-cover bg-black/40 shrink-0"
+                                  className="w-14 h-14 rounded-full object-cover bg-black/40 shrink-0"
                                 />
                               ) : (
-                                <div className="w-10 h-10 rounded-full bg-[#2c2c30] flex items-center justify-center text-[15px] font-semibold text-white shrink-0">
+                                <div className="w-14 h-14 rounded-full bg-[#2c2c30] flex items-center justify-center text-[22px] font-semibold text-white shrink-0">
                                   {userInitial}
                                 </div>
                               )}
                               <div className="min-w-0 flex-1">
-                                <p className="text-[14px] font-semibold text-white truncate leading-tight">
+                                <p className="text-[17px] font-semibold text-white truncate">
                                   {currentUser.name}
                                 </p>
-                                <p className="text-[12px] text-[#9e9ea6] truncate leading-tight mt-0.5">
+                                <p className="text-[13.5px] text-[#9e9ea6] truncate">
                                   {currentUser.email}
                                 </p>
                               </div>
                             </div>
 
-                            {/* Compact Account Details */}
-                            <div className="bg-[#171719] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
-                              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                                <span className="text-[12.5px] text-[#9e9ea6]">Display name</span>
-                                <span className="text-[12.5px] text-[#f2f2f4] truncate">
+                            <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
+                              <div className="px-4 py-4 flex items-center justify-between gap-3">
+                                <span className="text-[14.5px] text-[#9e9ea6]">Display name</span>
+                                <span className="text-[14.5px] text-[#f2f2f4] truncate">
                                   {currentUser.name}
                                 </span>
                               </div>
-                              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-                                <span className="text-[12.5px] text-[#9e9ea6]">Email address</span>
-                                <span className="text-[12.5px] text-[#f2f2f4] truncate">
+                              <div className="px-4 py-4 flex items-center justify-between gap-3">
+                                <span className="text-[14.5px] text-[#9e9ea6]">Email address</span>
+                                <span className="text-[14.5px] text-[#f2f2f4] truncate">
                                   {currentUser.email}
                                 </span>
                               </div>
                             </div>
 
-                            {/* Help & Report options */}
-                            <div className="bg-[#171719] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+                            <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
                               <SettingsMenuRow
                                 icon="help"
                                 label="Help"
                                 onClick={() => navigateTo('help')}
-                                compact
                               />
                               <SettingsMenuRow
                                 icon="feedback"
                                 label="Report a problem"
                                 onClick={() => navigateTo('report')}
-                                compact
                               />
                             </div>
 
-                            {/* Privacy section with text directly under Privacy */}
-                            <div className="bg-[#171719] rounded-2xl px-3.5 py-3 space-y-1.5">
-                              <div className="flex items-center gap-2">
-                                <Shield className="w-[15px] h-[15px] text-[#a1a1aa] shrink-0" strokeWidth={1.75} />
-                                <p className="text-[13px] font-medium text-[#f2f2f4]">Privacy</p>
+                            <div className="bg-[#171719] rounded-[24px] p-5 space-y-2">
+                              <div className="flex items-center gap-2.5">
+                                <Shield className="w-[19px] h-[19px] text-[#d4d4d8] shrink-0" strokeWidth={1.75} />
+                                <p className="text-[15.5px] font-medium text-[#f2f2f4]">Privacy</p>
                               </div>
-                              <p className="text-[11.5px] text-[#8e8e93] leading-relaxed">
+                              <p className="text-[13.5px] text-[#9e9ea6] leading-relaxed">
                                 Your conversations, uploads, and account details stay private to your account. We do not sell your personal information or share your private chats with others.
                               </p>
                             </div>
 
-                            {/* Log out placed last */}
                             <button
                               type="button"
                               onClick={() => {
                                 handleClose();
                                 onLogout();
                               }}
-                              className="w-full h-9 rounded-xl bg-[#1c1c20] hover:bg-[#27272c] text-white text-[13px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                              className="w-full h-11 rounded-2xl bg-[#1f1f24] hover:bg-[#2a2a30] text-white text-[14.5px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-2"
                             >
-                              <LogOut className="w-[15px] h-[15px] text-white" strokeWidth={1.8} />
+                              <LogOut className="w-[18px] h-[18px] text-white" strokeWidth={1.8} />
                               <span>Log out</span>
                             </button>
                           </>
                         ) : (
                           <>
-                            <div className="bg-[#171719] rounded-2xl p-4 text-center space-y-3">
-                              <UserCircle className="w-9 h-9 text-[#8e8e93] mx-auto" strokeWidth={1.5} />
+                            <div className="bg-[#171719] rounded-[24px] p-6 text-center space-y-4">
+                              <UserCircle className="w-10 h-10 text-[#8e8e93] mx-auto" strokeWidth={1.5} />
                               <div className="space-y-1">
-                                <p className="text-[14px] font-medium text-white">Not signed in</p>
-                                <p className="text-[12px] text-[#8e8e93]">
+                                <p className="text-[16px] font-medium text-white">Not signed in</p>
+                                <p className="text-[13.5px] text-[#8e8e93]">
                                   Sign in to sync your chats and track daily usage limits.
                                 </p>
                               </div>
@@ -736,36 +729,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                     handleClose();
                                     onOpenLogin();
                                   }}
-                                  className="w-full h-9 rounded-xl bg-white text-black hover:bg-gray-200 text-[13px] font-semibold transition-colors cursor-pointer"
+                                  className="w-full h-11 rounded-2xl bg-white text-black hover:bg-gray-200 text-[14.5px] font-semibold transition-colors cursor-pointer"
                                 >
                                   Sign in
                                 </button>
                               )}
                             </div>
 
-                            {/* Help & Report options */}
-                            <div className="bg-[#171719] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+                            <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
                               <SettingsMenuRow
                                 icon="help"
                                 label="Help"
                                 onClick={() => navigateTo('help')}
-                                compact
                               />
                               <SettingsMenuRow
                                 icon="feedback"
                                 label="Report a problem"
                                 onClick={() => navigateTo('report')}
-                                compact
                               />
                             </div>
 
-                            {/* Privacy section with text directly under Privacy */}
-                            <div className="bg-[#171719] rounded-2xl px-3.5 py-3 space-y-1.5">
-                              <div className="flex items-center gap-2">
-                                <Shield className="w-[15px] h-[15px] text-[#a1a1aa] shrink-0" strokeWidth={1.75} />
-                                <p className="text-[13px] font-medium text-[#f2f2f4]">Privacy</p>
+                            <div className="bg-[#171719] rounded-[24px] p-5 space-y-2">
+                              <div className="flex items-center gap-2.5">
+                                <Shield className="w-[19px] h-[19px] text-[#d4d4d8] shrink-0" strokeWidth={1.75} />
+                                <p className="text-[15.5px] font-medium text-[#f2f2f4]">Privacy</p>
                               </div>
-                              <p className="text-[11.5px] text-[#8e8e93] leading-relaxed">
+                              <p className="text-[13.5px] text-[#9e9ea6] leading-relaxed">
                                 Your conversations, uploads, and account details stay private to your account. We do not sell your personal information or share your private chats with others.
                               </p>
                             </div>
