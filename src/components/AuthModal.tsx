@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { X, AlertCircle, Loader2 } from 'lucide-react';
 import { UserAccount } from '../types';
 import { signInWithGoogle } from '../firebase';
 
@@ -81,7 +82,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className="absolute top-3 right-3 w-6.5 h-6.5 flex items-center justify-center rounded-full bg-white/5 text-gray-400 hover:text-white transition cursor-pointer z-10"
               title="Close"
             >
-              <span className="material-symbols-outlined text-[16px]">close</span>
+              <X className="w-4 h-4" strokeWidth={2} />
             </motion.button>
 
             {/* Modal Header */}
@@ -111,7 +112,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   exit={{ opacity: 0, y: -6 }}
                   className="mb-4 p-2.5 bg-red-500/10 border border-red-500/30 rounded-xl flex items-start gap-2 text-[12px] text-red-200"
                 >
-                  <span className="material-symbols-outlined text-[16px] text-red-400 shrink-0 mt-0.5">error</span>
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" strokeWidth={1.75} />
                   <span className="leading-tight">{errorMsg}</span>
                 </motion.div>
               )}
@@ -128,7 +129,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 className="w-full h-11 flex items-center justify-center gap-3 px-4 bg-[#323232] hover:bg-[#3c3c3c] text-gray-100 rounded-xl transition border border-white/10 hover:border-white/20 cursor-pointer shadow-sm select-none disabled:opacity-60"
               >
                 {isLoading ? (
-                  <span className="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
+                  <Loader2 className="w-[18px] h-[18px] animate-spin" strokeWidth={2} />
                 ) : (
                   <>
                     <svg className="w-4.5 h-4.5 shrink-0 block" viewBox="0 0 24 24">

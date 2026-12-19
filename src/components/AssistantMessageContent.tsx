@@ -10,6 +10,11 @@ import {
   ThumbsDown,
   RotateCw,
   ChevronRight,
+  Maximize2,
+  Minimize2,
+  FileArchive,
+  FileText,
+  Hourglass,
 } from 'lucide-react';
 import { marked } from 'marked';
 import { GeneratedFileArtifact } from '../types';
@@ -97,9 +102,11 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
               title={copied ? 'Copied' : 'Copy code'}
               aria-label="Copy code"
             >
-              <span className="material-symbols-outlined text-[16px]">
-                {copied ? 'check' : 'content_copy'}
-              </span>
+              {copied ? (
+                <Check className="w-[15px] h-[15px]" strokeWidth={1.75} />
+              ) : (
+                <Copy className="w-[15px] h-[15px]" strokeWidth={1.75} />
+              )}
             </button>
             <button
               type="button"
@@ -108,7 +115,7 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
               title="Expand code"
               aria-label="Expand code"
             >
-              <span className="material-symbols-outlined text-[16px]">open_in_full</span>
+              <Maximize2 className="w-[15px] h-[15px]" strokeWidth={1.75} />
             </button>
           </div>
         </div>
@@ -147,9 +154,11 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
                     onClick={handleCopy}
                     className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[12px] text-[#d1d5db] hover:text-white hover:bg-white/10 transition cursor-pointer"
                   >
-                    <span className="material-symbols-outlined text-[15px]">
-                      {copied ? 'check' : 'content_copy'}
-                    </span>
+                    {copied ? (
+                      <Check className="w-[15px] h-[15px]" strokeWidth={1.75} />
+                    ) : (
+                      <Copy className="w-[15px] h-[15px]" strokeWidth={1.75} />
+                    )}
                     <span>{copied ? 'Copied' : 'Copy'}</span>
                   </button>
                   <button
@@ -158,7 +167,7 @@ const CodeBlockCard: React.FC<{ code: string; lang: string }> = ({ code, lang })
                     className="w-8 h-8 rounded-lg flex items-center justify-center text-[#9ca3af] hover:text-white hover:bg-white/10 transition cursor-pointer"
                     aria-label="Close code view"
                   >
-                    <span className="material-symbols-outlined text-[18px]">close_fullscreen</span>
+                    <Minimize2 className="w-[16px] h-[16px]" strokeWidth={1.75} />
                   </button>
                 </div>
               </div>
@@ -218,9 +227,11 @@ const FileArtifactCard: React.FC<{ artifact: GeneratedFileArtifact }> = ({ artif
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.06] flex items-center justify-center shrink-0 text-[#d1d5db]">
-            <span className="material-symbols-outlined text-[21px]">
-              {artifact.format === 'ZIP' ? 'folder_zip' : 'description'}
-            </span>
+            {artifact.format === 'ZIP' ? (
+              <FileArchive className="w-5 h-5" strokeWidth={1.75} />
+            ) : (
+              <FileText className="w-5 h-5" strokeWidth={1.75} />
+            )}
           </div>
           <div className="min-w-0">
             <div className="text-[15px] font-semibold text-white truncate leading-snug">
@@ -247,9 +258,13 @@ const FileArtifactCard: React.FC<{ artifact: GeneratedFileArtifact }> = ({ artif
           title={`Download ${artifact.filename}`}
           aria-label={`Download ${artifact.filename}`}
         >
-          <span className="material-symbols-outlined text-[21px]">
-            {downloaded ? 'check' : downloading ? 'hourglass_top' : 'download'}
-          </span>
+          {downloaded ? (
+            <Check className="w-[19px] h-[19px]" strokeWidth={1.75} />
+          ) : downloading ? (
+            <Hourglass className="w-[18px] h-[18px]" strokeWidth={1.75} />
+          ) : (
+            <Download className="w-[19px] h-[19px]" strokeWidth={1.75} />
+          )}
         </motion.button>
       </div>
 
@@ -270,7 +285,7 @@ const FileArtifactCard: React.FC<{ artifact: GeneratedFileArtifact }> = ({ artif
                   onClick={handleDownload}
                   className="text-[#8cc2ff] hover:underline font-medium cursor-pointer flex items-center gap-1"
                 >
-                  <span className="material-symbols-outlined text-[14px]">download</span>
+                  <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
                   <span>Download {artifact.format}</span>
                 </button>
               </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { Menu, MoreHorizontal, Mic, Square } from 'lucide-react';
 import { GenerationSettings, Message } from '../types';
 
 type LiveVoicePhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'muted' | 'error';
@@ -520,7 +521,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               title="Menu"
               aria-label="Menu"
             >
-              <span className="material-symbols-outlined text-[24px]">menu</span>
+              <Menu className="w-[22px] h-[22px]" strokeWidth={1.75} />
             </button>
 
             <div />
@@ -531,7 +532,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
               title="More options"
               aria-label="More options"
             >
-              <span className="material-symbols-outlined text-[24px]">more_horiz</span>
+              <MoreHorizontal className="w-[22px] h-[22px]" strokeWidth={1.75} />
             </button>
           </div>
 
@@ -594,7 +595,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
                 title="Microphone active"
                 aria-label="Microphone active"
               >
-                <span className="material-symbols-outlined text-[22px]">mic</span>
+                <Mic className="w-[20px] h-[20px]" strokeWidth={1.75} />
               </button>
 
               {/* White Stop Button */}
@@ -608,7 +609,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
                 title="Stop voice chat"
                 aria-label="Stop voice chat"
               >
-                <span className="material-symbols-outlined text-[22px] font-bold">stop</span>
+                <Square className="w-[16px] h-[16px] fill-current" strokeWidth={2} />
               </button>
             </div>
           </div>

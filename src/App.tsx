@@ -5,6 +5,24 @@
 
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
+import {
+  Menu,
+  Plus,
+  Mic,
+  MicOff,
+  AudioLines,
+  ArrowUp,
+  ArrowDown,
+  Square,
+  Download,
+  Image as ImageIcon,
+  Video as VideoIcon,
+  VideoOff,
+  AlertCircle,
+  Upload,
+  Images,
+  X,
+} from 'lucide-react';
 import { HistorySidebar } from './components/HistorySidebar';
 import { AuthModal } from './components/AuthModal';
 import { ProfileModal, ProfileSubView } from './components/ProfileModal';
@@ -3025,7 +3043,7 @@ export default function App() {
                 title={isSidebarOpen ? "Close menu" : "Open menu"}
                 aria-label={isSidebarOpen ? "Close menu" : "Open menu"}
               >
-                <span className="material-symbols-outlined text-[19px]">menu</span>
+                <Menu className="w-[18px] h-[18px]" strokeWidth={1.85} />
               </motion.button>
 
               {/* Full-Height Slide-Over Drawer */}
@@ -3201,12 +3219,12 @@ export default function App() {
                                     />
                                   ) : att.type === 'image' ? (
                                     <div className="w-24 h-24 sm:w-28 sm:h-28 flex flex-col items-center justify-center bg-[#202020] p-2 text-center">
-                                      <span className="material-symbols-outlined text-2xl text-sky-400 mb-1">image</span>
+                                      <ImageIcon className="w-6 h-6 text-sky-400 mb-1" strokeWidth={1.75} />
                                       <span className="text-[10px] text-gray-300 truncate max-w-[88px]">{att.name}</span>
                                     </div>
                                   ) : (
                                     <div className="w-40 h-28 flex flex-col items-center justify-center bg-[#202020] p-2 text-center">
-                                      <span className="material-symbols-outlined text-3xl text-emerald-400 mb-1">videocam</span>
+                                      <VideoIcon className="w-7 h-7 text-emerald-400 mb-1" strokeWidth={1.75} />
                                       <span className="text-[11px] text-gray-300 truncate max-w-[130px]">{att.name}</span>
                                     </div>
                                   )}
@@ -3263,7 +3281,7 @@ export default function App() {
                                   />
                                 ) : (
                                   <div className="flex flex-col items-center justify-center gap-2 text-gray-400 p-6 text-center">
-                                    <span className="material-symbols-outlined text-3xl text-gray-500">videocam_off</span>
+                                    <VideoOff className="w-7 h-7 text-gray-500" strokeWidth={1.75} />
                                     <span className="text-xs">Video preview unavailable from this saved session</span>
                                   </div>
                                 );
@@ -3280,7 +3298,7 @@ export default function App() {
                                   className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/85 hover:bg-black text-white flex items-center justify-center shadow-lg transition-all duration-200 cursor-pointer z-20 outline-none opacity-0 group-hover:opacity-100 scale-95 group-hover:scale-100"
                                   title="Download video"
                                 >
-                                  <span className="material-symbols-outlined text-[19px]">download</span>
+                                  <Download className="w-[18px] h-[18px]" strokeWidth={1.85} />
                                 </button>
                               )}
                             </div>
@@ -3342,12 +3360,12 @@ export default function App() {
                                     }`}
                                     title="Download image"
                                   >
-                                    <span className="material-symbols-outlined text-[19px]">download</span>
+                                    <Download className="w-[18px] h-[18px]" strokeWidth={1.85} />
                                   </button>
                                 </>
                               ) : (
                                 <div className="flex flex-col items-center justify-center gap-2 text-gray-400 p-6 text-center">
-                                  <span className="material-symbols-outlined text-3xl text-gray-500">image</span>
+                                  <ImageIcon className="w-7 h-7 text-gray-500" strokeWidth={1.75} />
                                   <span className="text-xs">Photo preview unavailable from this saved session</span>
                                 </div>
                               )}
@@ -3522,7 +3540,7 @@ export default function App() {
                 className="sticky bottom-2 mx-auto w-9 h-9 rounded-full bg-[#242529]/95 border border-white/15 text-[#e3e3e3] hover:text-white shadow-xl flex items-center justify-center cursor-pointer z-30 backdrop-blur-md"
                 aria-label="Scroll to latest message"
               >
-                <span className="material-symbols-outlined text-[18px]">arrow_downward</span>
+                <ArrowDown className="w-[18px] h-[18px]" strokeWidth={1.85} />
               </motion.button>
             )}
           </AnimatePresence>
@@ -3562,7 +3580,7 @@ export default function App() {
           {uploadError && (
             <div className="mb-2.5 px-3 py-2 bg-red-500/10 border border-red-500/30 text-red-200 text-[12px] rounded-xl flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-[16px] text-red-400">error</span>
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" strokeWidth={1.75} />
                 <span>{uploadError}</span>
               </div>
               <button 
@@ -3578,7 +3596,7 @@ export default function App() {
           {micError && (
             <div className="mb-2.5 px-3 py-2 bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[12px] rounded-xl flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-[16px] text-amber-400">mic_off</span>
+                <MicOff className="w-4 h-4 text-amber-400 shrink-0" strokeWidth={1.75} />
                 <span>{micError}</span>
               </div>
               <button 
@@ -3609,7 +3627,7 @@ export default function App() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
               >
-                <span className="material-symbols-outlined text-[18px] text-[#9e9e9e]">upload_file</span>
+                <Upload className="w-4 h-4 text-[#9e9e9e] shrink-0" strokeWidth={1.75} />
                 <span>Upload file</span>
               </button>
               <button 
@@ -3620,7 +3638,7 @@ export default function App() {
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-[#e3e3e3] hover:bg-white/5 rounded-xl transition text-left cursor-pointer"
               >
-                <span className="material-symbols-outlined text-[18px] text-sky-400">perm_media</span>
+                <Images className="w-4 h-4 text-sky-400 shrink-0" strokeWidth={1.75} />
                 <span>Photo & video</span>
               </button>
             </motion.div>
@@ -3734,15 +3752,15 @@ export default function App() {
                         />
                       ) : item.type === 'image' ? (
                         <div className="w-7 h-7 bg-sky-500/20 text-sky-300 rounded-lg flex items-center justify-center shrink-0">
-                          <span className="material-symbols-outlined text-[16px]">image</span>
+                          <ImageIcon className="w-4 h-4" strokeWidth={1.75} />
                         </div>
                       ) : item.type === 'audio' ? (
                         <div className="w-7 h-7 bg-violet-500/20 text-violet-300 rounded-lg flex items-center justify-center shrink-0">
-                          <span className="material-symbols-outlined text-[16px]">graphic_eq</span>
+                          <AudioLines className="w-4 h-4" strokeWidth={1.75} />
                         </div>
                       ) : (
                         <div className="w-7 h-7 bg-emerald-500/20 text-emerald-400 rounded-lg flex items-center justify-center shrink-0">
-                          <span className="material-symbols-outlined text-[16px]">videocam</span>
+                          <VideoIcon className="w-4 h-4" strokeWidth={1.75} />
                         </div>
                       )}
                       
@@ -3754,7 +3772,7 @@ export default function App() {
                         onClick={() => removeAttachedFile(item.id)}
                         title="Remove file"
                       >
-                        <span className="material-symbols-outlined text-[14px]">close</span>
+                        <X className="w-3.5 h-3.5" strokeWidth={2} />
                       </button>
                     </motion.div>
                   ))}
@@ -3805,7 +3823,7 @@ export default function App() {
                     }}
                     className="w-9 h-9 rounded-full flex items-center justify-center neutral-btn shadow-sm cursor-pointer hover:bg-white/10 transition relative"
                   >
-                    <span className="material-symbols-outlined text-[19px]">add</span>
+                    <Plus className="w-[18px] h-[18px]" strokeWidth={2} />
                   </motion.button>
                 </div>
 
@@ -3823,8 +3841,12 @@ export default function App() {
                         : 'neutral-btn hover:bg-white/10'
                     }`}
                   >
-                    <span id="mic-icon" className="material-symbols-outlined text-[19px]">
-                      {isRecording ? 'stop' : 'mic'}
+                    <span id="mic-icon" className="flex items-center justify-center">
+                      {isRecording ? (
+                        <Square className="w-[14px] h-[14px] fill-current" strokeWidth={2} />
+                      ) : (
+                        <Mic className="w-[17px] h-[17px]" strokeWidth={1.85} />
+                      )}
                     </span>
                   </motion.button>
                   
@@ -3840,7 +3862,7 @@ export default function App() {
                       title="Stop generating"
                       aria-label="Stop generating"
                     >
-                      <span className="material-symbols-outlined text-[20px]">stop</span>
+                      <Square className="w-[14px] h-[14px] fill-current" strokeWidth={2} />
                     </motion.button>
                   ) : hasContent ? (
                     <motion.button
@@ -3858,7 +3880,7 @@ export default function App() {
                       title="Send message"
                       aria-label="Send message"
                     >
-                      <span className="material-symbols-outlined text-[20px]">arrow_upward</span>
+                      <ArrowUp className="w-[18px] h-[18px]" strokeWidth={2.2} />
                     </motion.button>
                   ) : (
                     <motion.button
@@ -3884,7 +3906,7 @@ export default function App() {
                           <span className="w-[2px] h-3.5 bg-white rounded-full animate-bounce [animation-delay:75ms]" />
                         </span>
                       ) : (
-                        <span className="material-symbols-outlined text-[20px]">graphic_eq</span>
+                        <AudioLines className="w-[18px] h-[18px]" strokeWidth={2} />
                       )}
                     </motion.button>
                   )}

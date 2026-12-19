@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { Play, Pause, X } from 'lucide-react';
 
 interface VoiceAudioPlayerProps {
   src: string;
@@ -108,9 +109,11 @@ export const VoiceAudioPlayer: React.FC<VoiceAudioPlayerProps> = ({
         }`}
         title={validSrc ? (isPlaying ? 'Pause voice' : 'Play voice') : 'Voice recording unavailable'}
       >
-        <span className="material-symbols-outlined text-[17px]">
-          {isPlaying ? 'pause' : 'play_arrow'}
-        </span>
+        {isPlaying ? (
+          <Pause className="w-3.5 h-3.5 fill-current" strokeWidth={2} />
+        ) : (
+          <Play className="w-3.5 h-3.5 fill-current ml-0.5" strokeWidth={2} />
+        )}
       </button>
 
       {/* Interactive Waveform Progress */}
@@ -146,7 +149,7 @@ export const VoiceAudioPlayer: React.FC<VoiceAudioPlayerProps> = ({
           className="w-5.5 h-5.5 rounded-full flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
           title="Discard voice recording"
         >
-          <span className="material-symbols-outlined text-[14px]">close</span>
+          <X className="w-3.5 h-3.5" strokeWidth={2} />
         </button>
       )}
     </div>

@@ -1,5 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import {
+  Check,
+  X,
+  Trash2,
+  ArrowLeft,
+  ChevronRight,
+  Search,
+  Settings,
+  SquarePen,
+} from 'lucide-react';
 import { ChatSession, UserAccount } from '../types';
 
 interface HistorySidebarProps {
@@ -162,7 +172,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 className="w-7 h-7 rounded-lg flex items-center justify-center text-emerald-400 hover:bg-emerald-500/10 transition cursor-pointer shrink-0"
                 title="Save"
               >
-                <span className="material-symbols-outlined text-[16px]">check</span>
+                <Check className="w-4 h-4" strokeWidth={2} />
               </button>
               <button
                 type="button"
@@ -170,7 +180,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
                 title="Cancel"
               >
-                <span className="material-symbols-outlined text-[16px]">close</span>
+                <X className="w-4 h-4" strokeWidth={2} />
               </button>
             </div>
           ) : (
@@ -208,7 +218,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 className="h-7 px-2.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/25 text-rose-200 rounded-lg flex items-center gap-1 text-[12px] font-medium transition cursor-pointer"
                 title="Delete chat"
               >
-                <span className="material-symbols-outlined text-[14px]">delete</span>
+                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
               </button>
             </motion.div>
           )}
@@ -264,7 +274,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                   }}
                   className="inline-flex items-center gap-2 text-[15px] font-medium text-[#d1d5db] hover:text-white transition cursor-pointer min-h-[36px]"
                 >
-                  <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+                  <ArrowLeft className="w-[18px] h-[18px]" strokeWidth={1.75} />
                   <span>All chats</span>
                 </button>
               )}
@@ -296,9 +306,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                     className="w-full py-2.5 mt-1 flex items-center justify-between text-[15px] font-normal text-[#a3a7af] hover:text-white transition cursor-pointer"
                   >
                     <span>View all</span>
-                    <span className="material-symbols-outlined text-[19px] text-[#8e9299]">
-                      chevron_right
-                    </span>
+                    <ChevronRight className="w-[18px] h-[18px] text-[#8e9299]" strokeWidth={1.75} />
                   </button>
                 </div>
               )}
@@ -306,9 +314,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
               {drawerView === 'all' && (
                 <div className="space-y-3">
                   <div className="flex items-center gap-2 bg-[#202124] border border-white/10 rounded-xl px-3 h-10 focus-within:border-white/25 transition-colors">
-                    <span className="material-symbols-outlined text-[18px] text-[#8e9299]">
-                      search
-                    </span>
+                    <Search className="w-[17px] h-[17px] text-[#8e9299] shrink-0" strokeWidth={1.75} />
                     <input
                       type="text"
                       value={searchQuery}
@@ -323,7 +329,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                         className="text-gray-400 hover:text-white flex items-center cursor-pointer"
                         aria-label="Clear search"
                       >
-                        <span className="material-symbols-outlined text-[16px]">close</span>
+                        <X className="w-4 h-4" strokeWidth={2} />
                       </button>
                     )}
                   </div>
@@ -359,7 +365,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 title="Settings & Account"
                 aria-label="Settings and Account"
               >
-                <span className="material-symbols-outlined text-[21px]">settings</span>
+                <Settings className="w-[19px] h-[19px]" strokeWidth={1.75} />
               </motion.button>
 
               <motion.button
@@ -374,7 +380,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 title="New chat"
                 aria-label="New chat"
               >
-                <span className="material-symbols-outlined text-[21px]">edit_square</span>
+                <SquarePen className="w-[19px] h-[19px]" strokeWidth={1.9} />
               </motion.button>
             </div>
           </motion.aside>
