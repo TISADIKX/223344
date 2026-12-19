@@ -318,103 +318,85 @@ export async function generatePhotoDirectlyInBrowser(
   const qwenAr = getQwenAspectRatioClient(aspectRatio);
   const negPrompt = 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry';
 
-  // Race ONLY verified best RUNNING Hugging Face Spaces from the user's own IP
-  try {
-    return await Promise.any([
-      callGradioPhotoInBrowser(
-        'https://black-forest-labs-flux-2-klein-9b.hf.space',
-        [fullPrompt, [], 'Distilled (4 steps)', seed, true, fluxW, fluxH, 4, 1.0, false],
-        '/generate',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('flux2_9b_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://black-forest-labs-flux-2-klein-4b.hf.space',
-        [fullPrompt, [], 'Distilled (4 steps)', seed, true, fluxW, fluxH, 4, 1.0, false],
-        '/infer',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('flux2_4b_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://black-forest-labs-flux-1-schnell.hf.space',
-        [fullPrompt, seed, true, fluxW, fluxH, fluxSteps],
-        '/infer',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('flux_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://tongyi-mai-z-image-turbo.hf.space',
-        [fullPrompt, zImageRes, seed, 8, 3.0, true, []],
-        '/generate',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('zimage_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://mrfakename-z-image-turbo.hf.space',
-        [fullPrompt, fluxH, fluxW, 9, seed, true],
-        '/generate_image',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('zimage2_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://linoyts-z-image-turbo-realism.hf.space',
-        [fullPrompt, fluxH, fluxW, 10, seed, true],
-        '/generate_image',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('zimage_realism_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://qwen-qwen-image.hf.space',
-        [fullPrompt, seed, true, qwenAr, 4.0, 28, true],
-        '/infer',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('qwen_image_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://mcp-tools-z-image-turbo.hf.space',
-        [fullPrompt, zImageRes, seed, 8, 3.0, true],
-        '/generate',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('zimage3_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://multimodalart-stable-diffusion-3-5-large-turbox.hf.space',
-        [fullPrompt, negPrompt, seed, true, Math.min(1024, fluxW), Math.min(1024, fluxH), 1.5, 8],
-        '/infer',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('sd35_empty');
-        return u;
-      }),
-      callGradioPhotoInBrowser(
-        'https://kingnish-sdxl-flash.hf.space',
-        [fullPrompt, negPrompt, true, seed, fluxW, fluxH, 3, 8, true],
-        '/run',
-        26000
-      ).then((u) => {
-        if (!u) throw new Error('sdxl_flash_empty');
-        return u;
-      }),
-    ]);
-  } catch {
-    return null;
+  // Try verified RUNNING Hugging Face Spaces SEQUENTIALLY (max 1 ZeroGPU reservation at a time to preserve IP quota)
+  const spaceAttempts: Array<{
+    baseUrl: string;
+    endpoint: string;
+    payload: unknown[];
+    timeoutMs: number;
+  }> = [
+    {
+      baseUrl: 'https://tongyi-mai-z-image-turbo.hf.space',
+      endpoint: '/generate',
+      payload: [fullPrompt, zImageRes, seed, 8, 3.0, true, []],
+      timeoutMs: 28000,
+    },
+    {
+      baseUrl: 'https://black-forest-labs-flux-1-schnell.hf.space',
+      endpoint: '/infer',
+      payload: [fullPrompt, seed, true, fluxW, fluxH, fluxSteps],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://black-forest-labs-flux-2-klein-4b.hf.space',
+      endpoint: '/infer',
+      payload: [fullPrompt, [], 'Distilled (4 steps)', seed, true, fluxW, fluxH, 4, 1.0, false],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://black-forest-labs-flux-2-klein-9b.hf.space',
+      endpoint: '/generate',
+      payload: [fullPrompt, [], 'Distilled (4 steps)', seed, true, fluxW, fluxH, 4, 1.0, false],
+      timeoutMs: 28000,
+    },
+    {
+      baseUrl: 'https://mrfakename-z-image-turbo.hf.space',
+      endpoint: '/generate_image',
+      payload: [fullPrompt, fluxH, fluxW, 9, seed, true],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://linoyts-z-image-turbo-realism.hf.space',
+      endpoint: '/generate_image',
+      payload: [fullPrompt, fluxH, fluxW, 10, seed, true],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://mcp-tools-z-image-turbo.hf.space',
+      endpoint: '/generate',
+      payload: [fullPrompt, zImageRes, seed, 8, 3.0, true],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://qwen-qwen-image.hf.space',
+      endpoint: '/infer',
+      payload: [fullPrompt, seed, true, qwenAr, 4.0, 28, true],
+      timeoutMs: 28000,
+    },
+    {
+      baseUrl: 'https://multimodalart-stable-diffusion-3-5-large-turbox.hf.space',
+      endpoint: '/infer',
+      payload: [fullPrompt, negPrompt, seed, true, Math.min(1024, fluxW), Math.min(1024, fluxH), 1.5, 8],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://kingnish-sdxl-flash.hf.space',
+      endpoint: '/run',
+      payload: [fullPrompt, negPrompt, true, seed, fluxW, fluxH, 3, 8, true],
+      timeoutMs: 24000,
+    },
+  ];
+
+  let quotaHits = 0;
+  for (const sp of spaceAttempts) {
+    const out = await callGradioPhotoInBrowser(sp.baseUrl, sp.payload, sp.endpoint, sp.timeoutMs);
+    if (out) return out;
+    if (isHfPhotoSpaceCoolingDown(sp.baseUrl)) {
+      quotaHits += 1;
+      if (quotaHits >= 2) break;
+    }
   }
+  return null;
 }
 
 async function callGradioPhotoEditInBrowser(
@@ -491,57 +473,16 @@ export async function editPhotoDirectlyInBrowser(
     caption: null,
   });
 
-  const racers: Array<Promise<string>> = [
-    callGradioPhotoEditInBrowser(
-      'https://black-forest-labs-flux-2-klein-9b.hf.space',
-      '/generate',
-      sourceBlob,
-      sourceMime,
-      (uploadedPath, fileName) => [
-        editInstruction,
-        [makeGalleryItem(uploadedPath, fileName)],
-        'Distilled (4 steps)',
-        0,
-        true,
-        1024,
-        1024,
-        4,
-        1.0,
-        false,
-      ],
-      34000
-    ).then((u) => {
-      if (!u) throw new Error('flux2_9b_edit_empty');
-      return u;
-    }),
-    callGradioPhotoEditInBrowser(
-      'https://black-forest-labs-flux-2-klein-4b.hf.space',
-      '/infer',
-      sourceBlob,
-      sourceMime,
-      (uploadedPath, fileName) => [
-        editInstruction,
-        [makeGalleryItem(uploadedPath, fileName)],
-        'Distilled (4 steps)',
-        0,
-        true,
-        1024,
-        1024,
-        4,
-        1.0,
-        false,
-      ],
-      30000
-    ).then((u) => {
-      if (!u) throw new Error('flux2_4b_edit_empty');
-      return u;
-    }),
-    callGradioPhotoEditInBrowser(
-      'https://black-forest-labs-flux-1-kontext-dev.hf.space',
-      '/infer',
-      sourceBlob,
-      sourceMime,
-      (uploadedPath, fileName) => [
+  const editAttempts: Array<{
+    baseUrl: string;
+    endpoint: string;
+    buildPayload: (uploadedPath: string, fileName: string) => unknown[];
+    timeoutMs: number;
+  }> = [
+    {
+      baseUrl: 'https://black-forest-labs-flux-1-kontext-dev.hf.space',
+      endpoint: '/infer',
+      buildPayload: (uploadedPath, fileName) => [
         makeFileData(uploadedPath, fileName),
         editInstruction,
         0,
@@ -549,17 +490,26 @@ export async function editPhotoDirectlyInBrowser(
         2.5,
         12,
       ],
-      34000
-    ).then((u) => {
-      if (!u) throw new Error('kontext_edit_empty');
-      return u;
-    }),
-    callGradioPhotoEditInBrowser(
-      'https://qwen-qwen-image-edit-2511.hf.space',
-      '/infer',
-      sourceBlob,
-      sourceMime,
-      (uploadedPath, fileName) => [
+      timeoutMs: 36000,
+    },
+    {
+      baseUrl: 'https://multimodalart-qwen-image-edit-fast.hf.space',
+      endpoint: '/infer',
+      buildPayload: (uploadedPath, fileName) => [
+        makeFileData(uploadedPath, fileName),
+        editInstruction,
+        0,
+        true,
+        1,
+        4,
+        false,
+      ],
+      timeoutMs: 26000,
+    },
+    {
+      baseUrl: 'https://qwen-qwen-image-edit-2511.hf.space',
+      endpoint: '/infer',
+      buildPayload: (uploadedPath, fileName) => [
         [makeGalleryItem(uploadedPath, fileName)],
         editInstruction,
         0,
@@ -570,36 +520,12 @@ export async function editPhotoDirectlyInBrowser(
         1024,
         false,
       ],
-      34000
-    ).then((u) => {
-      if (!u) throw new Error('qwen_2511_edit_empty');
-      return u;
-    }),
-    callGradioPhotoEditInBrowser(
-      'https://multimodalart-qwen-image-edit-fast.hf.space',
-      '/infer',
-      sourceBlob,
-      sourceMime,
-      (uploadedPath, fileName) => [
-        makeFileData(uploadedPath, fileName),
-        editInstruction,
-        0,
-        true,
-        1,
-        4,
-        false,
-      ],
-      24000
-    ).then((u) => {
-      if (!u) throw new Error('qwen_fast_edit_empty');
-      return u;
-    }),
-    callGradioPhotoEditInBrowser(
-      'https://qwen-qwen-image-edit.hf.space',
-      '/infer',
-      sourceBlob,
-      sourceMime,
-      (uploadedPath, fileName) => [
+      timeoutMs: 34000,
+    },
+    {
+      baseUrl: 'https://qwen-qwen-image-edit.hf.space',
+      endpoint: '/infer',
+      buildPayload: (uploadedPath, fileName) => [
         makeFileData(uploadedPath, fileName),
         editInstruction,
         0,
@@ -608,18 +534,62 @@ export async function editPhotoDirectlyInBrowser(
         12,
         false,
       ],
-      28000
-    ).then((u) => {
-      if (!u) throw new Error('qwen_edit_empty');
-      return u;
-    }),
+      timeoutMs: 30000,
+    },
+    {
+      baseUrl: 'https://black-forest-labs-flux-2-klein-4b.hf.space',
+      endpoint: '/infer',
+      buildPayload: (uploadedPath, fileName) => [
+        editInstruction,
+        [makeGalleryItem(uploadedPath, fileName)],
+        'Distilled (4 steps)',
+        0,
+        true,
+        1024,
+        1024,
+        4,
+        1.0,
+        false,
+      ],
+      timeoutMs: 32000,
+    },
+    {
+      baseUrl: 'https://black-forest-labs-flux-2-klein-9b.hf.space',
+      endpoint: '/generate',
+      buildPayload: (uploadedPath, fileName) => [
+        editInstruction,
+        [makeGalleryItem(uploadedPath, fileName)],
+        'Distilled (4 steps)',
+        0,
+        true,
+        1024,
+        1024,
+        4,
+        1.0,
+        false,
+      ],
+      timeoutMs: 36000,
+    },
   ];
 
-  try {
-    return await Promise.any(racers);
-  } catch {
-    return null;
+  // Run sequentially to preserve ZeroGPU quota and avoid triggering runs limit
+  let quotaHits = 0;
+  for (const sp of editAttempts) {
+    const out = await callGradioPhotoEditInBrowser(
+      sp.baseUrl,
+      sp.endpoint,
+      sourceBlob,
+      sourceMime,
+      sp.buildPayload,
+      sp.timeoutMs
+    );
+    if (out) return out;
+    if (isHfPhotoSpaceCoolingDown(sp.baseUrl)) {
+      quotaHits += 1;
+      if (quotaHits >= 2) break;
+    }
   }
+  return null;
 }
 
 function getTargetVideoDimensions(
@@ -998,47 +968,22 @@ export async function generateMultiKeyframeMotionVideoInBrowser(
     }
   };
 
-  // Fetch up to 3 distinct keyframes from direct browser HF Spaces + server HF endpoints
-  const framePromises: Array<Promise<HTMLImageElement | null>> = [
-    Promise.race([
-      generatePhotoDirectlyInBrowser(sceneCues[0], photoAspect, 'hd').then((u) =>
-        u ? loadBitmap(u) : null
-      ),
-      new Promise<null>((r) => setTimeout(() => r(null), 32000)),
-    ]),
-    Promise.race([
-      fetchServerKeyframe(sceneCues[1]),
-      new Promise<null>((r) => setTimeout(() => r(null), 36000)),
-    ]),
-    Promise.race([
-      fetchServerKeyframe(sceneCues[2]),
-      new Promise<null>((r) => setTimeout(() => r(null), 36000)),
-    ]),
-  ];
-
-  let completedCount = 0;
-  const loadedFramesRaw = await Promise.all(
-    framePromises.map((p) =>
-      p.then((img) => {
-        completedCount += 1;
-        onProgress?.(Math.min(79, 52 + completedCount * 9));
-        return img;
-      })
-    )
-  );
-
-  let frames = loadedFramesRaw.filter((img): img is HTMLImageElement => Boolean(img));
-
-  // Last-resort single retry via Hugging Face Spaces if all 3 timed out simultaneously on weak network
-  if (frames.length === 0) {
-    const retryImg = await fetchServerKeyframe(sceneCues[0]);
-    if (retryImg) {
-      frames = [retryImg];
-    } else {
-      const hfRetryUrl = await generatePhotoDirectlyInBrowser(sceneCues[0], photoAspect, 'standard');
-      if (hfRetryUrl) {
-        const hfImg = await loadBitmap(hfRetryUrl);
-        if (hfImg) frames = [hfImg];
+  // Fetch up to 2 distinct keyframes SEQUENTIALLY (preserves ZeroGPU IP quota!)
+  const frames: HTMLImageElement[] = [];
+  for (let i = 0; i < 2; i++) {
+    const u = await generatePhotoDirectlyInBrowser(sceneCues[i], photoAspect, i === 0 ? 'hd' : 'standard');
+    if (u) {
+      const img = await loadBitmap(u);
+      if (img) frames.push(img);
+    }
+    onProgress?.(Math.min(79, 55 + (i + 1) * 12));
+    if (!u && i === 0) {
+      // One server fallback attempt only if direct browser call returned nothing
+      const srvImg = await fetchServerKeyframe(sceneCues[0]);
+      if (srvImg) {
+        frames.push(srvImg);
+      } else {
+        break;
       }
     }
   }

@@ -2296,7 +2296,7 @@ export default function App() {
                   } catch {}
                   return {
                     rawUrl: null,
-                    quotaExceeded: /ZeroGPU quota|exceeded your.*quota|quota/i.test(sseText),
+                    quotaExceeded: /ZeroGPU quota|exceeded your.*quota|runs limit|quota/i.test(sseText),
                   };
                 }
               }
@@ -2490,12 +2490,72 @@ export default function App() {
           const ltx25H = selectedAspect === '9:16' ? 832 : 512;
           const ltx25W = selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832;
 
-          const wave1Tiers: Array<{
+          const orderedTiers: Array<{
             baseUrl: string;
             endpoint: string;
             payload: unknown[];
             startPct: number;
+            timeoutMs: number;
+            isCpu?: boolean;
           }> = [
+            {
+              baseUrl: 'https://upsampler-ltx-2-5.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                wanPrompt,
+                null,
+                ltx25H,
+                ltx25W,
+                hfDur,
+                Math.floor(Math.random() * 2147483647),
+                'conv',
+                false,
+                true,
+                true,
+              ],
+              startPct: 14,
+              timeoutMs: 45000,
+            },
+            {
+              baseUrl: 'https://upsampler-ltx-video.hf.space',
+              endpoint: '/generate_video',
+              payload: [
+                null,
+                wanPrompt,
+                hfDur,
+                false,
+                Math.floor(Math.random() * 2147483647),
+                true,
+                ltxH,
+                ltxW,
+              ],
+              startPct: 18,
+              timeoutMs: 45000,
+            },
+            {
+              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+              endpoint: '/generate',
+              payload: [wanPrompt, -1, selectedDuration <= 3 ? 20 : 24, 20],
+              startPct: 22,
+              timeoutMs: 38000,
+            },
+            {
+              baseUrl: 'https://werecooking-ltx-2-3-cpu.hf.space',
+              endpoint: '/generate',
+              payload: [
+                wanPrompt,
+                null,
+                [],
+                0.6,
+                false,
+                selectedDuration <= 3 ? 2 : 3,
+                8,
+                -1,
+              ],
+              startPct: 25,
+              timeoutMs: 65000,
+              isCpu: true,
+            },
             {
               baseUrl: 'https://lightricks-ltx-2-5.hf.space',
               endpoint: '/run',
@@ -2511,7 +2571,8 @@ export default function App() {
                 true,
                 true,
               ],
-              startPct: 14,
+              startPct: 28,
+              timeoutMs: 45000,
             },
             {
               baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
@@ -2527,22 +2588,8 @@ export default function App() {
                 Math.floor(Math.random() * 2147483647),
                 true,
               ],
-              startPct: 16,
-            },
-            {
-              baseUrl: 'https://lightricks-ltx-2-3.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                null,
-                wanPrompt,
-                hfDur,
-                false,
-                Math.floor(Math.random() * 2147483647),
-                true,
-                ltxH,
-                ltxW,
-              ],
-              startPct: 18,
+              startPct: 30,
+              timeoutMs: 45000,
             },
             {
               baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
@@ -2559,7 +2606,8 @@ export default function App() {
                 Math.floor(Math.random() * 2147483647),
                 true,
               ],
-              startPct: 20,
+              startPct: 32,
+              timeoutMs: 45000,
             },
             {
               baseUrl: 'https://deeprat-ltx-video-zerogpu-optimized.hf.space',
@@ -2580,16 +2628,9 @@ export default function App() {
                 true,
                 false,
               ],
-              startPct: 22,
+              startPct: 34,
+              timeoutMs: 42000,
             },
-          ];
-
-          const wave2Tiers: Array<{
-            baseUrl: string;
-            endpoint: string;
-            payload: unknown[];
-            startPct: number;
-          }> = [
             {
               baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
               endpoint: '/generate_video',
@@ -2607,84 +2648,39 @@ export default function App() {
                 'No LoRA',
                 null,
               ],
-              startPct: 26,
-            },
-            {
-              baseUrl: 'https://upsampler-ltx-2-5.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                wanPrompt,
-                null,
-                ltx25H,
-                ltx25W,
-                hfDur,
-                Math.floor(Math.random() * 2147483647),
-                'conv',
-                false,
-                true,
-                true,
-              ],
-              startPct: 28,
-            },
-            {
-              baseUrl: 'https://upsampler-ltx-video.hf.space',
-              endpoint: '/generate_video',
-              payload: [
-                null,
-                wanPrompt,
-                hfDur,
-                false,
-                Math.floor(Math.random() * 2147483647),
-                true,
-                ltxH,
-                ltxW,
-              ],
-              startPct: 30,
+              startPct: 36,
+              timeoutMs: 42000,
             },
             {
               baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
               endpoint: '/generate',
               payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 49, 18, 5, -1, 1, null],
-              startPct: 32,
-            },
-            {
-              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-              endpoint: '/generate',
-              payload: [wanPrompt, -1, selectedDuration <= 3 ? 20 : 24, 20],
-              startPct: 34,
+              startPct: 38,
+              timeoutMs: 42000,
             },
           ];
 
-          const raceTierWave = async (
-            tiers: typeof wave1Tiers,
-            hardTimeoutMs: number
-          ): Promise<{ rawUrl: string | null }> => {
-            try {
-              const winningRawUrl = await Promise.any(
-                tiers.map(async (tier) => {
-                  const res = await fetchRawSpaceVideo(
-                    tier.baseUrl,
-                    tier.endpoint,
-                    tier.payload,
-                    tier.startPct,
-                    81,
-                    hardTimeoutMs
-                  );
-                  if (!res.rawUrl) throw new Error('empty_space');
-                  return res.rawUrl;
-                })
-              );
-              return { rawUrl: winningRawUrl };
-            } catch {
-              return { rawUrl: null };
+          // Run sequentially (1 Space at a time) so we never trip ZeroGPU runs limit on the user's IP
+          let winningRawUrl: string | null = null;
+          let zeroGpuQuotaHits = 0;
+          for (const tier of orderedTiers) {
+            if (isCancelled()) return;
+            if (zeroGpuQuotaHits >= 2 && !tier.isCpu) continue;
+            const res = await fetchRawSpaceVideo(
+              tier.baseUrl,
+              tier.endpoint,
+              tier.payload,
+              tier.startPct,
+              81,
+              tier.timeoutMs
+            );
+            if (res.rawUrl) {
+              winningRawUrl = res.rawUrl;
+              break;
             }
-          };
-
-          const wave1Res = await raceTierWave(wave1Tiers, 45000);
-          let winningRawUrl = wave1Res.rawUrl;
-          if (!winningRawUrl) {
-            const wave2Res = await raceTierWave(wave2Tiers, 45000);
-            winningRawUrl = wave2Res.rawUrl;
+            if (res.quotaExceeded && !tier.isCpu) {
+              zeroGpuQuotaHits += 1;
+            }
           }
 
           if (winningRawUrl) {
