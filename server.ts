@@ -3024,7 +3024,7 @@ interface VideoJobState {
   status: 'processing' | 'completed' | 'failed';
   progress: number;
   prompt: string;
-  duration: 5 | 10;
+  duration: 3 | 5;
   aspectRatio: VideoAspectOption;
   quality: VideoQualityOption;
   videoUrl?: string;
@@ -3047,11 +3047,11 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref();
 
-// Strictly allow ONLY 5 second or 10 second video generation
-function normalizeVideoDuration(val: any): 5 | 10 {
+// Enforce max 5 second video generation (3s or 5s)
+function normalizeVideoDuration(val: any): 3 | 5 {
   const n = Number(val);
-  if (n === 5) return 5;
-  return 10;
+  if (n > 0 && n <= 3) return 3;
+  return 5;
 }
 
 function normalizeVideoAspect(val: any): VideoAspectOption {
@@ -3067,7 +3067,7 @@ function normalizeVideoQuality(val: any): VideoQualityOption {
 function getVideoResolutionConfig(
   aspectRatio: VideoAspectOption,
   quality: VideoQualityOption,
-  targetSeconds: 5 | 10
+  _targetSeconds: 3 | 5
 ): {
   outW: number;
   outH: number;
@@ -3088,15 +3088,9 @@ function getVideoResolutionConfig(
     '9:16': { '480p': [400, 704], '720p': [432, 768], '1080p': [432, 768] },
     '1:1': { '480p': [480, 480], '720p': [576, 576], '1080p': [576, 576] },
   };
-  const workMap10s: Record<VideoAspectOption, Record<VideoQualityOption, [number, number]>> = {
-    '16:9': { '480p': [576, 320], '720p': [640, 368], '1080p': [640, 368] },
-    '9:16': { '480p': [320, 576], '720p': [368, 640], '1080p': [368, 640] },
-    '1:1': { '480p': [448, 448], '720p': [512, 512], '1080p': [512, 512] },
-  };
 
   const [outW, outH] = outMap[aspectRatio][quality];
-  const [workW, workH] =
-    targetSeconds === 5 ? workMap5s[aspectRatio][quality] : workMap10s[aspectRatio][quality];
+  const [workW, workH] = workMap5s[aspectRatio][quality];
   const crf = quality === '1080p' ? 18 : quality === '720p' ? 19 : 20;
   const maxrate = quality === '1080p' ? '7M' : quality === '720p' ? '4.5M' : '2.5M';
   const bufsize = quality === '1080p' ? '14M' : quality === '720p' ? '9M' : '5M';
@@ -3108,7 +3102,7 @@ function getVideoResolutionConfig(
 function buildWanTextToVideoPrompt(
   rawPrompt: string,
   aspectRatio: VideoAspectOption,
-  duration: 5 | 10 = 10,
+  duration: 3 | 5 = 5,
   quality: VideoQualityOption = '720p'
 ): string {
   const cleanedRaw =
@@ -3126,10 +3120,8 @@ function buildWanTextToVideoPrompt(
       ? 'Cinematic real-world 1:1 live-action video of'
       : 'Cinematic real-world 16:9 widescreen live-action video of';
 
-  const pacingText =
-    duration === 10
-      ? 'unhurried continuous 10-second tracking sequence'
-      : 'smooth continuous 5-second sequence';
+  const safeDur = Math.min(5, Math.max(1, duration));
+  const pacingText = `smooth continuous ${safeDur}-second forward sequence`;
 
   const clarityText =
     quality === '1080p'
@@ -3235,10 +3227,10 @@ function runFfmpegWithProgress(
   });
 }
 
-// Fast, reliable 30fps mastering tailored to exact 5s or 10s duration, aspect ratio, and 480p/720p/1080p quality
+// Fast, reliable forward-only 30fps mastering capped at max 5s duration, aspect ratio, and 480p/720p/1080p quality
 async function masterWanVideoSmooth(
   rawVideoBuffer: Buffer,
-  targetSeconds: 5 | 10,
+  targetSeconds: 3 | 5,
   aspectRatio: VideoAspectOption,
   quality: VideoQualityOption,
   onProgress?: (pct: number) => void
@@ -3247,12 +3239,12 @@ async function masterWanVideoSmooth(
   const inPath = path.join(os.tmpdir(), `${fileId}_raw.mp4`);
   const finalOutPath = path.join(GENERATED_VIDEOS_DIR, `${fileId}.mp4`);
 
+  const safeTargetSeconds = Math.min(5, Math.max(1, targetSeconds));
   const targetFps = 30;
-  const targetFrames = Math.round(targetSeconds * targetFps);
   const { outW, outH, crf, maxrate, bufsize } = getVideoResolutionConfig(
     aspectRatio,
     quality,
-    targetSeconds
+    safeTargetSeconds as 3 | 5
   );
 
   try {
@@ -3263,8 +3255,10 @@ async function masterWanVideoSmooth(
 
     onProgress?.(78);
 
+    // Forward-only mastering: never reverse or boomerang/ping-pong frames.
+    let outDuration = safeTargetSeconds;
     let filterComplexArgs: string[];
-    if (safeRawDur >= targetSeconds - 0.15) {
+    if (safeRawDur >= safeTargetSeconds - 0.15) {
       // Source clip already covers targetSeconds: smooth 30fps interpolation + Lanczos upscale/crop + exact trim
       filterComplexArgs = [
         '-vf',
@@ -3272,9 +3266,11 @@ async function masterWanVideoSmooth(
           `scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},` +
           `unsharp=5:5:${unsharpStrength}:5:5:0.0,format=yuv420p`,
       ];
-    } else if (safeRawDur >= targetSeconds * 0.72) {
-      // Gentle speed alignment (at most ~1.38x) + 30fps framerate blending
-      const ptsScale = targetSeconds / safeRawDur;
+    } else {
+      // Strictly forward slow-motion alignment capped at 2.2x so short clips play smoothly up to max 5s without reversing
+      const maxPtsScale = 2.2;
+      const ptsScale = Math.min(maxPtsScale, safeTargetSeconds / safeRawDur);
+      outDuration = Math.min(safeTargetSeconds, Number((safeRawDur * ptsScale).toFixed(2)));
       filterComplexArgs = [
         '-vf',
         `setpts=${ptsScale.toFixed(5)}*PTS,` +
@@ -3282,29 +3278,8 @@ async function masterWanVideoSmooth(
           `scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},` +
           `unsharp=5:5:${unsharpStrength}:5:5:0.0,format=yuv420p`,
       ];
-    } else {
-      // Seamless forward+reverse palindrome loop at native resolution first (low RAM, ~2s encode), then 30fps + Lanczos scale/crop
-      const cycleDur = safeRawDur * 2;
-      const repeats = Math.max(1, Math.min(8, Math.ceil((targetSeconds + 0.3) / cycleDur)));
-      const splitLabels = Array.from({ length: repeats }, (_, idx) => `[c${idx}]`).join('');
-      const concatInputs = Array.from({ length: repeats }, (_, idx) => `[c${idx}]`).join('');
-
-      const filterGraph =
-        repeats === 1
-          ? `[0:v]fps=${targetFps},split=2[f0][r0src];` +
-            `[r0src]reverse[r0];` +
-            `[f0][r0]concat=n=2:v=1:a=0,` +
-            `scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},` +
-            `unsharp=5:5:${unsharpStrength}:5:5:0.0,trim=duration=${targetSeconds},setpts=PTS-STARTPTS,format=yuv420p[vout]`
-          : `[0:v]fps=${targetFps},split=2[f0][r0src];` +
-            `[r0src]reverse[r0];` +
-            `[f0][r0]concat=n=2:v=1:a=0,split=${repeats}${splitLabels};` +
-            `${concatInputs}concat=n=${repeats}:v=1:a=0,` +
-            `scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},` +
-            `unsharp=5:5:${unsharpStrength}:5:5:0.0,trim=duration=${targetSeconds},setpts=PTS-STARTPTS,format=yuv420p[vout]`;
-
-      filterComplexArgs = ['-filter_complex', filterGraph, '-map', '[vout]'];
     }
+    const targetFrames = Math.max(30, Math.round(outDuration * targetFps));
 
     const args = [
       '-y',
@@ -3322,7 +3297,7 @@ async function masterWanVideoSmooth(
       '-r',
       String(targetFps),
       '-t',
-      String(targetSeconds),
+      String(outDuration),
       '-c:v',
       'libx264',
       '-profile:v',
@@ -3367,7 +3342,19 @@ async function masterWanVideoSmooth(
     try {
       const { rawDuration } = await probeVideoTiming(inPath);
       const safeRawDur = Number.isFinite(rawDuration) && rawDuration > 0.3 ? rawDuration : 2.5;
-      const loopCount = Math.max(0, Math.ceil((targetSeconds + 0.5) / safeRawDur) - 1);
+      const ptsScale =
+        safeRawDur >= safeTargetSeconds - 0.15
+          ? 1.0
+          : Math.min(2.2, safeTargetSeconds / safeRawDur);
+      const fallbackDuration = Math.min(
+        safeTargetSeconds,
+        Number((safeRawDur * ptsScale).toFixed(2))
+      );
+      const fallbackFrames = Math.max(30, Math.round(fallbackDuration * targetFps));
+      const vfFilter =
+        ptsScale > 1.02
+          ? `setpts=${ptsScale.toFixed(5)}*PTS,fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},format=yuv420p`
+          : `fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},format=yuv420p`;
       const fallbackArgs = [
         '-y',
         '-hide_banner',
@@ -3375,18 +3362,17 @@ async function masterWanVideoSmooth(
         'error',
         '-threads',
         '0',
-        ...(loopCount > 0 ? ['-stream_loop', String(loopCount)] : []),
         '-i',
         inPath,
         '-vf',
-        `fps=${targetFps},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH},format=yuv420p`,
+        vfFilter,
         '-an',
         '-frames:v',
-        String(targetFrames),
+        String(fallbackFrames),
         '-r',
         String(targetFps),
         '-t',
-        String(targetSeconds),
+        String(fallbackDuration),
         '-c:v',
         'libx264',
         '-profile:v',
@@ -3410,7 +3396,7 @@ async function masterWanVideoSmooth(
         '-nostats',
         finalOutPath,
       ];
-      await runFfmpegWithProgress(fallbackArgs, targetFrames, 35000, (ratio) => {
+      await runFfmpegWithProgress(fallbackArgs, fallbackFrames, 35000, (ratio) => {
         onProgress?.(Math.min(99, Math.round(86 + ratio * 13)));
       });
       const stat = await fs.promises.stat(finalOutPath);
@@ -3429,7 +3415,7 @@ async function masterWanVideoSmooth(
 async function fetchAndMasterWanClip(
   videoUrl: string,
   headers: Record<string, string>,
-  targetSeconds: 5 | 10,
+  targetSeconds: 3 | 5,
   aspectRatio: VideoAspectOption,
   quality: VideoQualityOption,
   onProgress?: (pct: number) => void
@@ -3530,18 +3516,115 @@ interface LiveVideoSpaceTier {
   buildPayload: (
     wanPrompt: string,
     aspectRatio: VideoAspectOption,
-    duration: 5 | 10,
+    duration: 3 | 5,
     quality: VideoQualityOption
   ) => unknown[];
 }
 
 const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
   {
+    model: 'damo-vilab/text-to-video-ms-1.7b',
+    baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+    endpoint: '/generate',
+    timeoutMs: 28000,
+    startPct: 12,
+    endPct: 80,
+    buildPayload: (wanPrompt, _aspectRatio, duration) => [
+      wanPrompt,
+      -1,
+      duration <= 3 ? 20 : 24,
+      20,
+    ],
+  },
+  {
+    model: 'Lightricks/LTX-2.5',
+    baseUrl: 'https://munavirkk-ltx-2-5-video-studio.hf.space',
+    endpoint: '/generate_t2v',
+    timeoutMs: 32000,
+    startPct: 15,
+    endPct: 80,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [w, h] =
+        aspectRatio === '9:16'
+          ? [512, 832]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [832, 512];
+      return [
+        wanPrompt,
+        w,
+        h,
+        3,
+        false,
+        Math.floor(Math.random() * 2147483647),
+        'conv',
+      ];
+    },
+  },
+  {
+    model: 'Lightricks/LTX-Video-ZeroGPU',
+    baseUrl: 'https://deeprat-ltx-video-zerogpu-optimized.hf.space',
+    endpoint: '/text_to_video',
+    timeoutMs: 32000,
+    startPct: 18,
+    endPct: 80,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [704, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 704];
+      return [
+        wanPrompt,
+        WAN_NEGATIVE_PROMPT,
+        null,
+        null,
+        h,
+        w,
+        'text-to-video',
+        3,
+        9,
+        Math.floor(Math.random() * 2147483647),
+        true,
+        1.0,
+        true,
+        false,
+      ];
+    },
+  },
+  {
+    model: 'Lightricks/LTX-Video',
+    baseUrl: 'https://upsampler-ltx-video.hf.space',
+    endpoint: '/generate_video',
+    timeoutMs: 34000,
+    startPct: 20,
+    endPct: 80,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [768, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 768];
+      return [
+        null,
+        wanPrompt,
+        3,
+        false,
+        Math.floor(Math.random() * 2147483647),
+        true,
+        h,
+        w,
+      ];
+    },
+  },
+  {
     model: WAN22_14B_T2V_MODEL,
     baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
     endpoint: '/generate_video',
-    timeoutMs: 42000,
-    startPct: 10,
+    timeoutMs: 36000,
+    startPct: 22,
     endPct: 80,
     buildPayload: (wanPrompt, aspectRatio) => {
       const arChoice =
@@ -3555,7 +3638,7 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
         arChoice,
         4,
         WAN_NEGATIVE_PROMPT,
-        5,
+        3.5,
         1,
         1,
         Math.floor(Math.random() * 2147483647),
@@ -3567,23 +3650,23 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     model: WAN22_5B_T2V_MODEL,
     baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
     endpoint: '/generate_video',
-    timeoutMs: 42000,
-    startPct: 14,
+    timeoutMs: 36000,
+    startPct: 24,
     endPct: 80,
-    buildPayload: (wanPrompt, aspectRatio, duration) => {
+    buildPayload: (wanPrompt, aspectRatio) => {
       const [h, w] =
         aspectRatio === '9:16'
-          ? [896, 512]
+          ? [832, 480]
           : aspectRatio === '1:1'
-          ? [768, 768]
-          : [512, 896];
+          ? [640, 640]
+          : [480, 832];
       return [
         null,
         wanPrompt,
         h,
         w,
         WAN_NEGATIVE_PROMPT,
-        duration === 10 ? 8 : 5,
+        3,
         0.0,
         4,
         Math.floor(Math.random() * 2147483647),
@@ -3595,8 +3678,8 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     model: WAN21_BASE_T2V_MODEL,
     baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
     endpoint: '/generate',
-    timeoutMs: 42000,
-    startPct: 18,
+    timeoutMs: 34000,
+    startPct: 26,
     endPct: 80,
     buildPayload: (wanPrompt, aspectRatio) => {
       const [wanW, wanH] =
@@ -3611,7 +3694,7 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
         WAN_NEGATIVE_PROMPT,
         wanW,
         wanH,
-        81,
+        49,
         18,
         5,
         -1,
@@ -3621,74 +3704,10 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     },
   },
   {
-    model: 'damo-vilab/text-to-video-ms-1.7b',
-    baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-    endpoint: '/generate',
-    timeoutMs: 30000,
-    startPct: 22,
-    endPct: 80,
-    buildPayload: (wanPrompt, _aspectRatio, duration) => [
-      wanPrompt,
-      -1,
-      duration === 10 ? 64 : 40,
-      25,
-    ],
-  },
-  {
     model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://upsampler-ltx-2-5.hf.space',
-    endpoint: '/generate_video',
-    timeoutMs: 35000,
-    startPct: 24,
-    endPct: 80,
-    buildPayload: (wanPrompt, aspectRatio) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [832, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 832];
-      return [
-        wanPrompt,
-        null,
-        h,
-        w,
-        5,
-        42,
-        'conv',
-        false,
-        true,
-        true,
-      ];
-    },
-  },
-  {
-    model: 'prithivMLmods/NAVA-Text-to-Video',
-    baseUrl: 'https://prithivmlmods-nava-text-to-video.hf.space',
-    endpoint: '/infer_fn',
-    timeoutMs: 38000,
-    startPct: 26,
-    endPct: 80,
-    buildPayload: (wanPrompt, aspectRatio, duration) => [
-      wanPrompt,
-      '',
-      null,
-      null,
-      null,
-      16,
-      duration === 10 ? 10 : 5,
-      aspectRatio === '9:16'
-        ? '9:16 (704×1280)'
-        : aspectRatio === '1:1'
-        ? '1:1 (960×960)'
-        : '16:9 (1280×704)',
-    ],
-  },
-  {
-    model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://lightricks-ltx-2-5.hf.space',
+    baseUrl: 'https://iis007-ltx-2-5-video-studio.hf.space',
     endpoint: '/run',
-    timeoutMs: 38000,
+    timeoutMs: 32000,
     startPct: 28,
     endPct: 80,
     buildPayload: (wanPrompt, aspectRatio) => {
@@ -3703,8 +3722,8 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
         null,
         h,
         w,
-        5,
-        42,
+        3,
+        Math.floor(Math.random() * 2147483647),
         'conv',
         false,
         true,
@@ -3713,13 +3732,41 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     },
   },
   {
+    model: 'Lightricks/LTX-2.5',
+    baseUrl: 'https://upsampler-ltx-2-5.hf.space',
+    endpoint: '/generate_video',
+    timeoutMs: 32000,
+    startPct: 30,
+    endPct: 80,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [832, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 832];
+      return [
+        wanPrompt,
+        null,
+        h,
+        w,
+        3,
+        Math.floor(Math.random() * 2147483647),
+        'conv',
+        false,
+        true,
+        true,
+      ];
+    },
+  },
+  {
     model: 'Lightricks/LTX-2.3',
     baseUrl: 'https://lightricks-ltx-2-3.hf.space',
     endpoint: '/generate_video',
-    timeoutMs: 38000,
-    startPct: 30,
+    timeoutMs: 34000,
+    startPct: 32,
     endPct: 80,
-    buildPayload: (wanPrompt, aspectRatio, duration) => {
+    buildPayload: (wanPrompt, aspectRatio) => {
       const [h, w] =
         aspectRatio === '9:16'
           ? [768, 512]
@@ -3729,43 +3776,12 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
       return [
         null,
         wanPrompt,
-        duration === 10 ? 10 : 5,
+        3,
         false,
         Math.floor(Math.random() * 2147483647),
         true,
         h,
         w,
-      ];
-    },
-  },
-  {
-    model: 'Lightricks/LTX-Video-Distilled',
-    baseUrl: 'https://lightricks-ltx-video-distilled.hf.space',
-    endpoint: '/text_to_video',
-    timeoutMs: 38000,
-    startPct: 32,
-    endPct: 80,
-    buildPayload: (wanPrompt, aspectRatio, duration) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [704, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 704];
-      return [
-        wanPrompt,
-        WAN_NEGATIVE_PROMPT,
-        '',
-        '',
-        h,
-        w,
-        'text-to-video',
-        duration === 10 ? 8.5 : 5,
-        9,
-        Math.floor(Math.random() * 2147483647),
-        true,
-        1.0,
-        false,
       ];
     },
   },
@@ -3773,8 +3789,8 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     model: 'Lightricks/LTX-2-Turbo',
     baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
     endpoint: '/generate_video',
-    timeoutMs: 42000,
-    startPct: 30,
+    timeoutMs: 32000,
+    startPct: 34,
     endPct: 80,
     buildPayload: (wanPrompt, aspectRatio) => {
       const [ltxH, ltxW] =
@@ -3799,38 +3815,12 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
       ];
     },
   },
-  {
-    model: 'zai-org/CogVideoX-2b',
-    baseUrl: 'https://zai-org-cogvideox-2b-space.hf.space',
-    endpoint: '/generate',
-    timeoutMs: 45000,
-    startPct: 34,
-    endPct: 80,
-    buildPayload: (wanPrompt) => [wanPrompt, 35, 6],
-  },
-  {
-    model: 'zai-org/CogVideoX-5b',
-    baseUrl: 'https://zai-org-cogvideox-5b-space.hf.space',
-    endpoint: '/generate',
-    timeoutMs: 45000,
-    startPct: 40,
-    endPct: 80,
-    buildPayload: (wanPrompt) => [
-      wanPrompt,
-      null,
-      null,
-      0.8,
-      -1,
-      false,
-      false,
-    ],
-  },
 ];
 
 async function generateViaLiveSpaceTier(
   tier: LiveVideoSpaceTier,
   wanPrompt: string,
-  targetSeconds: 5 | 10,
+  targetSeconds: 3 | 5,
   aspectRatio: VideoAspectOption,
   quality: VideoQualityOption,
   onProgress?: (pct: number) => void,
@@ -3899,7 +3889,7 @@ async function generateViaLiveSpaceTier(
 
 async function generateViaGeminiVeoVideo(
   wanPrompt: string,
-  targetSeconds: 5 | 10,
+  targetSeconds: 3 | 5,
   aspectRatio: VideoAspectOption,
   quality: VideoQualityOption,
   onProgress?: (pct: number) => void
@@ -3909,7 +3899,7 @@ async function generateViaGeminiVeoVideo(
 
   const ai = new GoogleGenAI({ apiKey: geminiKey });
   const veoAspect = aspectRatio === '9:16' ? '9:16' : '16:9';
-  const veoDuration = targetSeconds === 5 ? 5 : 8;
+  const veoDuration = Math.min(5, Math.max(3, targetSeconds));
 
   for (const model of ['veo-3.0-fast-generate-001', 'veo-2.0-generate-001']) {
     try {
@@ -3962,7 +3952,7 @@ async function generateViaGeminiVeoVideo(
 
 async function generateViaHfInferenceRouterVideo(
   wanPrompt: string,
-  targetSeconds: 5 | 10,
+  targetSeconds: 3 | 5,
   aspectRatio: VideoAspectOption,
   quality: VideoQualityOption,
   onProgress?: (pct: number) => void
@@ -4070,8 +4060,8 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
       return;
     }
 
-    // 2. Try verified RUNNING Wan Text-to-Video Spaces (fast-fail on consecutive ZeroGPU quota errors so client edge takes over cleanly)
-    let consecutiveQuotaErrors = 0;
+    // 2. Try verified RUNNING Text-to-Video Spaces (never abort early before trying lightweight low-quota Spaces)
+    let quotaErrors = 0;
     for (const tier of LIVE_VIDEO_SPACE_TIERS) {
       const result = await generateViaLiveSpaceTier(
         tier,
@@ -4091,14 +4081,11 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
         return;
       }
       if (result?.quotaExceeded) {
-        consecutiveQuotaErrors += 1;
-        if (consecutiveQuotaErrors >= 2) {
-          job.quotaLimited = true;
-          break;
-        }
-      } else {
-        consecutiveQuotaErrors = 0;
+        quotaErrors += 1;
       }
+    }
+    if (quotaErrors > 0 && quotaErrors >= LIVE_VIDEO_SPACE_TIERS.length - 1) {
+      job.quotaLimited = true;
     }
 
     // 3. Fallback to Google Veo only if all Wan inference routes are unavailable

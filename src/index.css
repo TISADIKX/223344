@@ -56,41 +56,48 @@ body {
   font-variation-settings: 'FILL' 0, 'wght' 350, 'GRAD' 0, 'opsz' 20;
 }
 
-/* ROTATING 5-COLOR BORDER */
+/* NARROW ROTATING GLOWING BORDER */
 @keyframes rotateConicBorder {
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }
 }
 .rotating-border-wrapper {
   position: relative;
-  border-radius: 26px;
+  border-radius: 25px;
   overflow: hidden;
-  padding: 2.2px;
+  padding: 1px;
   z-index: 10;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.38);
 }
 .rotating-conic-glow {
   position: absolute;
   inset: -300%;
-  background: conic-gradient(from 0deg, #ef476f 0%, #ffd166 20%, #06d6a0 40%, #118ab2 60%, #073b4c 80%, #ef476f 100%);
-  filter: blur(14px);
-  opacity: 0.55;
-  animation: rotateConicBorder 5s linear infinite;
+  background: conic-gradient(from 0deg, #ef476f 0%, #ffd166 20%, #06d6a0 40%, #118ab2 60%, #6366f1 80%, #ef476f 100%);
+  filter: blur(8px);
+  opacity: 0.32;
+  animation: rotateConicBorder 6s linear infinite;
   pointer-events: none;
   user-select: none;
   z-index: 0;
+  transition: opacity 0.25s ease, filter 0.25s ease;
 }
 .rotating-conic-sharp {
   position: absolute;
   inset: -300%;
-  background: conic-gradient(from 0deg, #ef476f 0%, #ffd166 20%, #06d6a0 40%, #118ab2 60%, #073b4c 80%, #ef476f 100%);
-  animation: rotateConicBorder 5s linear infinite;
+  background: conic-gradient(from 0deg, #ef476f 0%, #ffd166 20%, #06d6a0 40%, #118ab2 60%, #6366f1 80%, #ef476f 100%);
+  opacity: 0.85;
+  animation: rotateConicBorder 6s linear infinite;
   pointer-events: none;
   user-select: none;
   z-index: 0;
+  transition: opacity 0.25s ease;
 }
 .rotating-border-wrapper:focus-within .rotating-conic-glow {
-  opacity: 0.9;
-  filter: blur(18px);
+  opacity: 0.6;
+  filter: blur(10px);
+}
+.rotating-border-wrapper:focus-within .rotating-conic-sharp {
+  opacity: 1;
 }
 
 /* Shimmer for active status indicator */
@@ -274,22 +281,37 @@ body {
   }
 }
 
+/* Clean modern dashboard greeting typography */
+.hero-greeting {
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  letter-spacing: -0.022em;
+  font-weight: 500;
+}
+
+/* Normal text font for messaging */
+.chat-message-font {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  letter-spacing: normal;
+  font-weight: 400;
+}
+
 /* Clean Editorial AI Typography & Code Styling */
 .ai-output {
-  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  letter-spacing: -0.008em;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  letter-spacing: normal;
+  font-weight: 400;
   color: #eceeef;
 }
-.ai-output h1 { font-size: 1.32rem; font-weight: 700; color: #ffffff; margin: 1.1rem 0 0.5rem; letter-spacing: -0.02em; }
-.ai-output h2 { font-size: 1.16rem; font-weight: 700; color: #ffffff; margin: 0.95rem 0 0.4rem; letter-spacing: -0.015em; }
+.ai-output h1 { font-size: 1.32rem; font-weight: 700; color: #ffffff; margin: 1.1rem 0 0.5rem; letter-spacing: normal; }
+.ai-output h2 { font-size: 1.16rem; font-weight: 700; color: #ffffff; margin: 0.95rem 0 0.4rem; letter-spacing: normal; }
 .ai-output h3 { font-size: 1.03rem; font-weight: 600; color: #ffffff; margin: 0.8rem 0 0.35rem; }
-.ai-output p { margin-bottom: 0.72rem; line-height: 1.66; color: #eceeef; font-size: 15.5px; }
+.ai-output p { margin-bottom: 0.72rem; line-height: 1.66; color: #eceeef; font-size: 15.5px; font-weight: 400; }
 .ai-output p:last-child { margin-bottom: 0; }
 .ai-output strong { font-weight: 600; color: #ffffff; }
 .ai-output em { color: #d5d8de; font-style: italic; }
 .ai-output ul { list-style-type: disc; padding-left: 1.35rem; margin-bottom: 0.85rem; }
 .ai-output ol { list-style-type: decimal; padding-left: 1.35rem; margin-bottom: 0.85rem; }
-.ai-output li { margin-bottom: 0.4rem; color: #eceeef; line-height: 1.62; font-size: 15.5px; }
+.ai-output li { margin-bottom: 0.4rem; color: #eceeef; line-height: 1.62; font-size: 15.5px; font-weight: 400; }
 .ai-output li::marker { color: #9ca3af; font-weight: 500; }
 .ai-output blockquote {
   border-left: 3px solid rgba(139, 194, 255, 0.45);

@@ -871,7 +871,6 @@ export async function conformVideoToSettingsInBrowser(
   let sourceBlobUrl: string | null = null;
   let shouldRevokeSource = false;
   let videoEl: HTMLVideoElement | null = null;
-  const capturedFrames: HTMLCanvasElement[] = [];
 
   try {
     if (videoUrl.startsWith('blob:') || videoUrl.startsWith('data:')) {
@@ -914,18 +913,20 @@ export async function conformVideoToSettingsInBrowser(
       };
     });
 
+    const safeTargetDuration = Math.min(5, Math.max(1, Number(targetDuration) || 5));
     const rawDuration = Number.isFinite(video.duration) && video.duration > 0.2 ? video.duration : 0;
     const vw = video.videoWidth || 0;
     const vh = video.videoHeight || 0;
     const [outW, outH] = getTargetVideoDimensions(aspectRatio, quality);
     const targetRatio = outW / outH;
     const actualRatio = vw > 0 && vh > 0 ? vw / vh : targetRatio;
-    const durationMatches = rawDuration > 0 && Math.abs(rawDuration - targetDuration) <= 0.45;
+    const durationWithinLimit = rawDuration > 0 && rawDuration <= safeTargetDuration + 0.35;
+    const durationMatches = rawDuration > 0 && Math.abs(rawDuration - safeTargetDuration) <= 0.45;
     const aspectMatches = Math.abs(actualRatio - targetRatio) <= 0.06;
     const qualityMatches = vw >= outW * 0.9 && vh >= outH * 0.9;
 
-    // Return immediately ONLY when BOTH server mastered it OR exact duration, aspect ratio, AND resolution already match
-    if ((serverMastered && durationMatches) || (durationMatches && aspectMatches && qualityMatches)) {
+    // Return immediately when server already mastered a valid forward-only <= 5s clip, or specs match
+    if ((serverMastered && durationWithinLimit) || (durationMatches && aspectMatches && qualityMatches)) {
       shouldRevokeSource = false;
       onProgress?.(99);
       return sourceBlobUrl;
@@ -968,83 +969,29 @@ export async function conformVideoToSettingsInBrowser(
       };
     });
 
-    // Determine whether we need palindrome frame buffer (whenever raw clip is shorter than requested duration)
-    const needsExtension = rawDuration > 0.25 && rawDuration < targetDuration - 0.35;
-    const captureScale = Math.min(1, 768 / Math.max(outW, outH));
-    const capW = Math.max(240, Math.round((outW * captureScale) / 2) * 2);
-    const capH = Math.max(240, Math.round((outH * captureScale) / 2) * 2);
-    const maxCaptured = 64;
-    let lastCaptureTime = -1;
-    const minCaptureGap = needsExtension ? Math.max(0.04, rawDuration / maxCaptured) : 999;
-    let firstPassCompleted = false;
+    // Forward-only playback: never reverse or ping-pong frames. Gently slow down short clips (min 0.5x) up to safeTargetDuration (max 5s).
+    let playbackRate = 1.0;
+    let finalDurationSec = safeTargetDuration;
+    if (rawDuration > 0.25 && rawDuration < safeTargetDuration - 0.15) {
+      const idealRate = rawDuration / safeTargetDuration;
+      playbackRate = Math.max(0.5, Math.min(1.0, idealRate));
+      finalDurationSec = Math.min(safeTargetDuration, rawDuration / playbackRate);
+    }
 
-    const gentleRate =
-      rawDuration > 0 && rawDuration < targetDuration && rawDuration >= targetDuration * 0.72
-        ? Math.max(0.72, rawDuration / targetDuration)
-        : 1.0;
-    video.playbackRate = needsExtension ? 1.0 : gentleRate;
+    video.playbackRate = playbackRate;
+    video.loop = false;
     await video.play().catch(() => {});
 
-    const targetMs = targetDuration * 1000;
+    const targetMs = Math.round(finalDurationSec * 1000);
     const outBlob = await recordCanvasWithFallbackCodecs(
       canvas,
       targetMs,
       30,
       quality,
-      (elapsedMs) => {
-        if (needsExtension && firstPassCompleted && capturedFrames.length >= 2) {
-          // Smooth zero-glitch palindrome playback across all captured frames up to exact targetDuration
-          const postMs = Math.max(0, elapsedMs - rawDuration * 1000);
-          const cycleMs = Math.max(600, rawDuration * 1000);
-          const phase = (postMs / cycleMs) % 2;
-          const pingPongRatio = phase <= 1 ? phase : 2 - phase;
-          const exactIdx = pingPongRatio * (capturedFrames.length - 1);
-          const i0 = Math.min(capturedFrames.length - 1, Math.floor(exactIdx));
-          const i1 = Math.min(capturedFrames.length - 1, i0 + 1);
-          const mix = exactIdx - i0;
-          ctx.drawImage(capturedFrames[i0], 0, 0, outW, outH);
-          if (i1 !== i0 && mix > 0.05) {
-            ctx.save();
-            ctx.globalAlpha = mix;
-            ctx.drawImage(capturedFrames[i1], 0, 0, outW, outH);
-            ctx.restore();
-          }
-          return;
-        }
-
-        const curT = video.currentTime || 0;
+      () => {
         const srcW = video.videoWidth || outW;
         const srcH = video.videoHeight || outH;
         drawCoverSource(video, srcW, srcH, ctx, outW, outH);
-
-        if (needsExtension && !firstPassCompleted) {
-          if (
-            capturedFrames.length < maxCaptured &&
-            (lastCaptureTime < 0 || curT - lastCaptureTime >= minCaptureGap)
-          ) {
-            const snap = document.createElement('canvas');
-            snap.width = capW;
-            snap.height = capH;
-            const sCtx = snap.getContext('2d');
-            if (sCtx) {
-              drawCoverSource(video, srcW, srcH, sCtx, capW, capH);
-              capturedFrames.push(snap);
-              lastCaptureTime = curT;
-            }
-          }
-          if (video.ended || curT >= rawDuration - 0.08) {
-            if (capturedFrames.length >= 2) {
-              firstPassCompleted = true;
-              video.pause();
-            } else {
-              video.currentTime = 0;
-              video.play().catch(() => {});
-            }
-          }
-        } else if (!needsExtension && (video.ended || (rawDuration > 0.5 && curT >= rawDuration - 0.08))) {
-          video.currentTime = 0;
-          video.play().catch(() => {});
-        }
       },
       onProgress,
       85
@@ -1072,7 +1019,6 @@ export async function conformVideoToSettingsInBrowser(
     }
     return null;
   } finally {
-    capturedFrames.length = 0;
     if (videoEl) {
       try {
         videoEl.pause();
@@ -1236,7 +1182,7 @@ export async function generateMultiKeyframeMotionVideoInBrowser(
       ctx.restore();
     };
 
-    const targetMs = targetDuration * 1000;
+    const targetMs = Math.min(5, Math.max(1, Number(targetDuration) || 5)) * 1000;
     const outBlob = await recordCanvasWithFallbackCodecs(
       canvas,
       targetMs,

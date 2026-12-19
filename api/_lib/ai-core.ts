@@ -3038,8 +3038,10 @@ export const WAN21_BASE_T2V_MODEL = 'Wan-AI/Wan2.1-T2V-1.3B';
 export const WAN_NEGATIVE_PROMPT =
   '色调艳丽, 过曝, 静态, 细节模糊不清, 字幕, 风格, 作品, 画作, 画面, 静止, 整体发灰, 最差质量, 低质量, JPEG压缩残留, 丑陋的, 残缺的, 多余的手指, 画得不好的手部, 画得不好的脸部, 畸形的, 毁容的, 形态畸形的肢体, 手指融合, 静止不动的画面, 杂乱的背景, 三条腿, 背景人很多, 倒着走, camera zoom, ken burns effect, watermark, text, signature';
 
-export function normalizeVideoDuration(val: any): 5 | 10 {
-  return Number(val) === 5 ? 5 : 10;
+export function normalizeVideoDuration(val: any): 3 | 5 {
+  const n = Number(val);
+  if (n > 0 && n <= 3) return 3;
+  return 5;
 }
 
 export function normalizeVideoAspect(val: any): VideoAspectOption {
@@ -3055,7 +3057,7 @@ export function normalizeVideoQuality(val: any): VideoQualityOption {
 export function buildWanTextToVideoPrompt(
   rawPrompt: string,
   aspectRatio: VideoAspectOption,
-  duration: 5 | 10 = 10,
+  duration: 3 | 5 = 5,
   quality: VideoQualityOption = '720p'
 ): string {
   const cleanedRaw =
@@ -3073,10 +3075,8 @@ export function buildWanTextToVideoPrompt(
       ? 'Cinematic real-world 1:1 live-action video of'
       : 'Cinematic real-world 16:9 widescreen live-action video of';
 
-  const pacingText =
-    duration === 10
-      ? 'unhurried continuous 10-second tracking sequence'
-      : 'smooth continuous 5-second sequence';
+  const safeDur = Math.min(5, Math.max(1, duration));
+  const pacingText = `smooth continuous ${safeDur}-second forward sequence`;
 
   const clarityText =
     quality === '1080p'
@@ -3111,7 +3111,7 @@ export interface WanSpaceTierSpec {
   buildPayload: (
     wanPrompt: string,
     aspectRatio: VideoAspectOption,
-    duration: 5 | 10,
+    duration: 3 | 5,
     quality: VideoQualityOption
   ) => unknown[];
 }
@@ -3119,14 +3119,14 @@ export interface WanSpaceTierSpec {
 export async function generateViaGeminiVeoVideo(
   wanPrompt: string,
   aspectRatio: VideoAspectOption,
-  duration: 5 | 10
+  duration: 3 | 5
 ): Promise<{ buffer: Buffer; model: string } | null> {
   const geminiKey = getGeminiApiKey();
   if (!geminiKey) return null;
 
   const ai = new GoogleGenAI({ apiKey: geminiKey });
   const veoAspect = aspectRatio === '9:16' ? '9:16' : '16:9';
-  const veoDuration = duration === 5 ? 5 : 8;
+  const veoDuration = Math.min(5, Math.max(3, duration));
 
   for (const model of ['veo-3.0-fast-generate-001', 'veo-2.0-generate-001']) {
     try {
@@ -3226,10 +3226,103 @@ export async function generateViaHfInferenceRouterVideo(
 
 export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
   {
+    model: 'damo-vilab/text-to-video-ms-1.7b',
+    baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+    endpoint: '/generate',
+    startPct: 12,
+    endPct: 92,
+    buildPayload: (wanPrompt, _aspectRatio, duration) => [
+      wanPrompt,
+      -1,
+      duration <= 3 ? 20 : 24,
+      20,
+    ],
+  },
+  {
+    model: 'Lightricks/LTX-2.5',
+    baseUrl: 'https://munavirkk-ltx-2-5-video-studio.hf.space',
+    endpoint: '/generate_t2v',
+    startPct: 15,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [w, h] =
+        aspectRatio === '9:16'
+          ? [512, 832]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [832, 512];
+      return [
+        wanPrompt,
+        w,
+        h,
+        3,
+        false,
+        Math.floor(Math.random() * 2147483647),
+        'conv',
+      ];
+    },
+  },
+  {
+    model: 'Lightricks/LTX-Video-ZeroGPU',
+    baseUrl: 'https://deeprat-ltx-video-zerogpu-optimized.hf.space',
+    endpoint: '/text_to_video',
+    startPct: 18,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [704, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 704];
+      return [
+        wanPrompt,
+        WAN_NEGATIVE_PROMPT,
+        null,
+        null,
+        h,
+        w,
+        'text-to-video',
+        3,
+        9,
+        Math.floor(Math.random() * 2147483647),
+        true,
+        1.0,
+        true,
+        false,
+      ];
+    },
+  },
+  {
+    model: 'Lightricks/LTX-Video',
+    baseUrl: 'https://upsampler-ltx-video.hf.space',
+    endpoint: '/generate_video',
+    startPct: 20,
+    endPct: 92,
+    buildPayload: (wanPrompt, aspectRatio) => {
+      const [h, w] =
+        aspectRatio === '9:16'
+          ? [768, 512]
+          : aspectRatio === '1:1'
+          ? [512, 512]
+          : [512, 768];
+      return [
+        null,
+        wanPrompt,
+        3,
+        false,
+        Math.floor(Math.random() * 2147483647),
+        true,
+        h,
+        w,
+      ];
+    },
+  },
+  {
     model: WAN22_14B_T2V_MODEL,
     baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
     endpoint: '/generate_video',
-    startPct: 12,
+    startPct: 22,
     endPct: 92,
     buildPayload: (wanPrompt, aspectRatio) => {
       const arChoice =
@@ -3243,7 +3336,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
         arChoice,
         4,
         WAN_NEGATIVE_PROMPT,
-        5,
+        3.5,
         1,
         1,
         Math.floor(Math.random() * 2147483647),
@@ -3255,22 +3348,22 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     model: WAN22_5B_T2V_MODEL,
     baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
     endpoint: '/generate_video',
-    startPct: 16,
+    startPct: 24,
     endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio, duration) => {
+    buildPayload: (wanPrompt, aspectRatio) => {
       const [h, w] =
         aspectRatio === '9:16'
-          ? [896, 512]
+          ? [832, 480]
           : aspectRatio === '1:1'
-          ? [768, 768]
-          : [512, 896];
+          ? [640, 640]
+          : [480, 832];
       return [
         null,
         wanPrompt,
         h,
         w,
         WAN_NEGATIVE_PROMPT,
-        duration === 10 ? 8 : 5,
+        3,
         0.0,
         4,
         Math.floor(Math.random() * 2147483647),
@@ -3282,7 +3375,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     model: WAN21_BASE_T2V_MODEL,
     baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
     endpoint: '/generate',
-    startPct: 20,
+    startPct: 26,
     endPct: 92,
     buildPayload: (wanPrompt, aspectRatio) => {
       const [wanW, wanH] =
@@ -3297,7 +3390,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
         WAN_NEGATIVE_PROMPT,
         wanW,
         wanH,
-        81,
+        49,
         18,
         5,
         -1,
@@ -3307,23 +3400,10 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     },
   },
   {
-    model: 'damo-vilab/text-to-video-ms-1.7b',
-    baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-    endpoint: '/generate',
-    startPct: 24,
-    endPct: 92,
-    buildPayload: (wanPrompt, _aspectRatio, duration) => [
-      wanPrompt,
-      -1,
-      duration === 10 ? 64 : 40,
-      25,
-    ],
-  },
-  {
     model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://upsampler-ltx-2-5.hf.space',
-    endpoint: '/generate_video',
-    startPct: 26,
+    baseUrl: 'https://iis007-ltx-2-5-video-studio.hf.space',
+    endpoint: '/run',
+    startPct: 28,
     endPct: 92,
     buildPayload: (wanPrompt, aspectRatio) => {
       const [h, w] =
@@ -3337,40 +3417,19 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
         null,
         h,
         w,
-        5,
-        42,
+        3,
+        Math.floor(Math.random() * 2147483647),
         'conv',
         false,
         true,
-        true,
+        false,
       ];
     },
   },
   {
-    model: 'prithivMLmods/NAVA-Text-to-Video',
-    baseUrl: 'https://prithivmlmods-nava-text-to-video.hf.space',
-    endpoint: '/infer_fn',
-    startPct: 28,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio, duration) => [
-      wanPrompt,
-      '',
-      null,
-      null,
-      null,
-      16,
-      duration === 10 ? 10 : 5,
-      aspectRatio === '9:16'
-        ? '9:16 (704×1280)'
-        : aspectRatio === '1:1'
-        ? '1:1 (960×960)'
-        : '16:9 (1280×704)',
-    ],
-  },
-  {
     model: 'Lightricks/LTX-2.5',
-    baseUrl: 'https://lightricks-ltx-2-5.hf.space',
-    endpoint: '/run',
+    baseUrl: 'https://upsampler-ltx-2-5.hf.space',
+    endpoint: '/generate_video',
     startPct: 30,
     endPct: 92,
     buildPayload: (wanPrompt, aspectRatio) => {
@@ -3385,12 +3444,12 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
         null,
         h,
         w,
-        5,
-        42,
+        3,
+        Math.floor(Math.random() * 2147483647),
         'conv',
         false,
         true,
-        false,
+        true,
       ];
     },
   },
@@ -3400,7 +3459,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     endpoint: '/generate_video',
     startPct: 32,
     endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio, duration) => {
+    buildPayload: (wanPrompt, aspectRatio) => {
       const [h, w] =
         aspectRatio === '9:16'
           ? [768, 512]
@@ -3410,42 +3469,12 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
       return [
         null,
         wanPrompt,
-        duration === 10 ? 10 : 5,
+        3,
         false,
         Math.floor(Math.random() * 2147483647),
         true,
         h,
         w,
-      ];
-    },
-  },
-  {
-    model: 'Lightricks/LTX-Video-Distilled',
-    baseUrl: 'https://lightricks-ltx-video-distilled.hf.space',
-    endpoint: '/text_to_video',
-    startPct: 34,
-    endPct: 92,
-    buildPayload: (wanPrompt, aspectRatio, duration) => {
-      const [h, w] =
-        aspectRatio === '9:16'
-          ? [704, 512]
-          : aspectRatio === '1:1'
-          ? [512, 512]
-          : [512, 704];
-      return [
-        wanPrompt,
-        WAN_NEGATIVE_PROMPT,
-        '',
-        '',
-        h,
-        w,
-        'text-to-video',
-        duration === 10 ? 8.5 : 5,
-        9,
-        Math.floor(Math.random() * 2147483647),
-        true,
-        1.0,
-        false,
       ];
     },
   },
@@ -3453,7 +3482,7 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
     model: 'Lightricks/LTX-2-Turbo',
     baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
     endpoint: '/generate_video',
-    startPct: 30,
+    startPct: 34,
     endPct: 92,
     buildPayload: (wanPrompt, aspectRatio) => {
       const [ltxH, ltxW] =
@@ -3478,36 +3507,12 @@ export const WAN_SPACE_TIERS: WanSpaceTierSpec[] = [
       ];
     },
   },
-  {
-    model: 'zai-org/CogVideoX-2b',
-    baseUrl: 'https://zai-org-cogvideox-2b-space.hf.space',
-    endpoint: '/generate',
-    startPct: 34,
-    endPct: 92,
-    buildPayload: (wanPrompt) => [wanPrompt, 35, 6],
-  },
-  {
-    model: 'zai-org/CogVideoX-5b',
-    baseUrl: 'https://zai-org-cogvideox-5b-space.hf.space',
-    endpoint: '/generate',
-    startPct: 40,
-    endPct: 92,
-    buildPayload: (wanPrompt) => [
-      wanPrompt,
-      null,
-      null,
-      0.8,
-      -1,
-      false,
-      false,
-    ],
-  },
 ];
 
 export interface StatelessVideoState {
   v: 1;
   p: string;
-  d: 5 | 10;
+  d: 3 | 5;
   a: VideoAspectOption;
   q: VideoQualityOption;
   t: number;
@@ -3562,7 +3567,7 @@ export async function submitWanSpaceTier(
   tierIdx: number,
   cleanPrompt: string,
   aspectRatio: VideoAspectOption,
-  duration: 5 | 10 = 10,
+  duration: 3 | 5 = 5,
   quality: VideoQualityOption = '720p'
 ): Promise<{ eventId: string | null; quotaExceeded: boolean; anonymous?: boolean }> {
   const tier = WAN_SPACE_TIERS[tierIdx];

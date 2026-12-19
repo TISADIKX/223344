@@ -11,7 +11,7 @@ import { ProfileModal, ProfileSubView } from './components/ProfileModal';
 import { LiveVoiceWidget } from './components/LiveVoiceWidget';
 import { VoiceAudioPlayer } from './components/VoiceAudioPlayer';
 import { AssistantMessageContent } from './components/AssistantMessageContent';
-import { ClaudeThinkingBlock } from './components/ClaudeThinkingBlock';
+import { ClaudeThinkingBlock, buildThinkingPlan } from './components/ClaudeThinkingBlock';
 import { extractFileArtifactsFromText } from './lib/fileGenerator';
 import { VOICE_ACTORS } from './lib/voicePresets';
 import {
@@ -55,7 +55,7 @@ import {
 const DEFAULT_GENERATION_SETTINGS: GenerationSettings = {
   photoQuality: 'hd',
   photoAspectRatio: '1:1',
-  videoDuration: 10,
+  videoDuration: 5,
   videoAspectRatio: '16:9',
   videoQuality: '720p',
   voiceActor: 'am_adam',
@@ -104,11 +104,7 @@ const loadSavedGenerationSettings = (): GenerationSettings => {
             ? parsed.photoAspectRatio
             : DEFAULT_GENERATION_SETTINGS.photoAspectRatio,
         videoDuration:
-          Number(parsed?.videoDuration) === 5
-            ? 5
-            : Number(parsed?.videoDuration) === 10
-            ? 10
-            : DEFAULT_GENERATION_SETTINGS.videoDuration,
+          Number(parsed?.videoDuration) === 3 ? 3 : 5,
         videoAspectRatio:
           parsed?.videoAspectRatio === '16:9' ||
           parsed?.videoAspectRatio === '9:16' ||
@@ -331,7 +327,7 @@ export default function App() {
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
-  const [profileInitialSubView, setProfileInitialSubView] = useState<ProfileSubView>('main');
+  const [profileInitialSubView, setProfileInitialSubView] = useState<ProfileSubView>('account');
   const [isPromptFocused, setIsPromptFocused] = useState(false);
   const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
 
@@ -1882,18 +1878,19 @@ export default function App() {
       setPendingPhotoAspect(initialAspect);
       setThinkingLabel(isPhotoEditRequest ? 'Editing your image' : 'Creating your image');
     } else if (detectedMode === 'video') {
-      const targetDur: VideoDuration = genSettings.videoDuration === 5 ? 5 : 10;
+      const targetDur: VideoDuration = genSettings.videoDuration === 3 ? 3 : 5;
       setPendingVideoAspect(genSettings.videoAspectRatio);
       setThinkingLabel(`Generating ${targetDur}s ${genSettings.videoQuality} video...`);
       videoProgressFloorRef.current = 1;
       videoTickCountRef.current = 0;
       setVideoProgress(1);
     } else {
-      const looksLikeFileTask =
-        /\b(make|create|write|build|generate|export|save|download)\b[\s\S]{0,60}\b(file|files|zip|pdf|csv|json|txt|html|css|js|ts|py|python|sql|xml|yaml|yml|svg|markdown|md|docx?|script|archive|project|bot)\b/i.test(
-          userPrompt
-        );
-      setThinkingLabel(looksLikeFileTask ? 'Writing files...' : 'Thinking...');
+      const plan = buildThinkingPlan(userPrompt, {
+        mode: 'chat',
+        hasMedia: currentAttachments.some((a) => a.type !== 'audio'),
+        hasVoice: Boolean(currentVoice),
+      });
+      setThinkingLabel(plan.activeLabel);
     }
 
     // Enforce 100k token limit on Photo & Video generation while keeping AI Chat & File creation unlimited
@@ -2155,9 +2152,9 @@ export default function App() {
       return;
     }
 
-    // Video Generation (auto-routed from prompt): Smooth, lag-free realistic 5s or 10s Wan 2.2 Text-to-Video
+    // Video Generation (auto-routed from prompt): Smooth, forward-only realistic up to 5s Text-to-Video
     if (detectedMode === 'video') {
-      const selectedDuration: VideoDuration = genSettings.videoDuration === 5 ? 5 : 10;
+      const selectedDuration: VideoDuration = genSettings.videoDuration === 3 ? 3 : 5;
       const selectedAspect = genSettings.videoAspectRatio;
       const selectedQuality = genSettings.videoQuality;
       setThinkingLabel(`Generating ${selectedDuration}s ${selectedQuality} video...`);
@@ -2492,6 +2489,47 @@ export default function App() {
             startPct: number;
           }> = [
             {
+              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
+              endpoint: '/generate',
+              payload: [wanPrompt, -1, selectedDuration <= 3 ? 20 : 24, 20],
+              startPct: 14,
+            },
+            {
+              baseUrl: 'https://munavirkk-ltx-2-5-video-studio.hf.space',
+              endpoint: '/generate_t2v',
+              payload: [
+                wanPrompt,
+                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
+                selectedAspect === '9:16' ? 832 : 512,
+                3,
+                false,
+                Math.floor(Math.random() * 2147483647),
+                'conv',
+              ],
+              startPct: 16,
+            },
+            {
+              baseUrl: 'https://deeprat-ltx-video-zerogpu-optimized.hf.space',
+              endpoint: '/text_to_video',
+              payload: [
+                wanPrompt,
+                wanNeg,
+                null,
+                null,
+                ltxDistH,
+                ltxDistW,
+                'text-to-video',
+                3,
+                9,
+                Math.floor(Math.random() * 2147483647),
+                true,
+                1.0,
+                true,
+                false,
+              ],
+              startPct: 18,
+            },
+            {
               baseUrl: 'https://upsampler-wan-2-2-14b-text-to-video.hf.space',
               endpoint: '/generate_video',
               payload: [
@@ -2499,13 +2537,13 @@ export default function App() {
                 upsamplerAspect,
                 4,
                 wanNeg,
-                5,
+                3.5,
                 1,
                 1,
                 Math.floor(Math.random() * 2147483647),
                 true,
               ],
-              startPct: 16,
+              startPct: 20,
             },
             {
               baseUrl: 'https://upsampler-wan-2-2-5b-video.hf.space',
@@ -2516,18 +2554,12 @@ export default function App() {
                 wan5bH,
                 wan5bW,
                 wanNeg,
-                selectedDuration === 10 ? 8 : 5,
+                3,
                 0.0,
                 4,
                 Math.floor(Math.random() * 2147483647),
                 true,
               ],
-              startPct: 20,
-            },
-            {
-              baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
-              endpoint: '/generate',
-              payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 81, 18, 5, -1, 1, null],
               startPct: 22,
             },
           ];
@@ -2539,23 +2571,42 @@ export default function App() {
             startPct: number;
           }> = [
             {
-              baseUrl: 'https://prithivmlmods-nava-text-to-video.hf.space',
-              endpoint: '/infer_fn',
+              baseUrl: 'https://upsampler-ltx-video.hf.space',
+              endpoint: '/generate_video',
               payload: [
+                null,
                 wanPrompt,
-                '',
-                null,
-                null,
-                null,
-                16,
-                selectedDuration === 10 ? 10 : 5,
-                selectedAspect === '9:16'
-                  ? '9:16 (704×1280)'
-                  : selectedAspect === '1:1'
-                  ? '1:1 (960×960)'
-                  : '16:9 (1280×704)',
+                3,
+                false,
+                Math.floor(Math.random() * 2147483647),
+                true,
+                ltxH,
+                ltxW,
               ],
               startPct: 26,
+            },
+            {
+              baseUrl: 'https://iis007-ltx-2-5-video-studio.hf.space',
+              endpoint: '/run',
+              payload: [
+                wanPrompt,
+                null,
+                selectedAspect === '9:16' ? 832 : 512,
+                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
+                3,
+                Math.floor(Math.random() * 2147483647),
+                'conv',
+                false,
+                true,
+                false,
+              ],
+              startPct: 28,
+            },
+            {
+              baseUrl: 'https://numanajmal0-wan-video-api.hf.space',
+              endpoint: '/generate',
+              payload: ['wan-base', wanPrompt, wanNeg, w1W, w1H, 49, 18, 5, -1, 1, null],
+              startPct: 30,
             },
             {
               baseUrl: 'https://upsampler-ltx-2-5.hf.space',
@@ -2565,35 +2616,12 @@ export default function App() {
                 null,
                 selectedAspect === '9:16' ? 832 : 512,
                 selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
-                5,
-                42,
+                3,
+                Math.floor(Math.random() * 2147483647),
                 'conv',
                 false,
                 true,
                 true,
-              ],
-              startPct: 28,
-            },
-            {
-              baseUrl: 'https://mediasynthesismuseum-modelscope-text-to-video.hf.space',
-              endpoint: '/generate',
-              payload: [wanPrompt, -1, selectedDuration === 10 ? 64 : 40, 25],
-              startPct: 30,
-            },
-            {
-              baseUrl: 'https://lightricks-ltx-2-5.hf.space',
-              endpoint: '/run',
-              payload: [
-                wanPrompt,
-                null,
-                selectedAspect === '9:16' ? 832 : 512,
-                selectedAspect === '9:16' ? 512 : selectedAspect === '1:1' ? 512 : 832,
-                5,
-                42,
-                'conv',
-                false,
-                true,
-                false,
               ],
               startPct: 32,
             },
@@ -2603,7 +2631,7 @@ export default function App() {
               payload: [
                 null,
                 wanPrompt,
-                selectedDuration === 10 ? 10 : 5,
+                3,
                 false,
                 Math.floor(Math.random() * 2147483647),
                 true,
@@ -2611,26 +2639,6 @@ export default function App() {
                 ltxW,
               ],
               startPct: 34,
-            },
-            {
-              baseUrl: 'https://lightricks-ltx-video-distilled.hf.space',
-              endpoint: '/text_to_video',
-              payload: [
-                wanPrompt,
-                wanNeg,
-                '',
-                '',
-                ltxDistH,
-                ltxDistW,
-                'text-to-video',
-                selectedDuration === 10 ? 8.5 : 5,
-                9,
-                Math.floor(Math.random() * 2147483647),
-                true,
-                1.0,
-                false,
-              ],
-              startPct: 36,
             },
             {
               baseUrl: 'https://alexnasa-ltx-2-turbo.hf.space',
@@ -2649,27 +2657,14 @@ export default function App() {
                 'No LoRA',
                 null,
               ],
-              startPct: 38,
-            },
-            {
-              baseUrl: 'https://zai-org-cogvideox-2b-space.hf.space',
-              endpoint: '/generate',
-              payload: [wanPrompt, 35, 6],
-              startPct: 40,
-            },
-            {
-              baseUrl: 'https://zai-org-cogvideox-5b-space.hf.space',
-              endpoint: '/generate',
-              payload: [wanPrompt, null, null, 0.8, -1, false, false],
-              startPct: 42,
+              startPct: 36,
             },
           ];
 
           const raceTierWave = async (
             tiers: typeof wave1Tiers,
             hardTimeoutMs: number
-          ): Promise<{ rawUrl: string | null; allQuotaExceeded: boolean }> => {
-            let quotaHits = 0;
+          ): Promise<{ rawUrl: string | null }> => {
             try {
               const winningRawUrl = await Promise.any(
                 tiers.map(async (tier) => {
@@ -2681,24 +2676,20 @@ export default function App() {
                     81,
                     hardTimeoutMs
                   );
-                  if (res.quotaExceeded) quotaHits += 1;
                   if (!res.rawUrl) throw new Error('empty_space');
                   return res.rawUrl;
                 })
               );
-              return { rawUrl: winningRawUrl, allQuotaExceeded: false };
+              return { rawUrl: winningRawUrl };
             } catch {
-              return {
-                rawUrl: null,
-                allQuotaExceeded: quotaHits >= tiers.length,
-              };
+              return { rawUrl: null };
             }
           };
 
-          const wave1Res = await raceTierWave(wave1Tiers, 44000);
+          const wave1Res = await raceTierWave(wave1Tiers, 28000);
           let winningRawUrl = wave1Res.rawUrl;
-          if (!winningRawUrl && !wave1Res.allQuotaExceeded) {
-            const wave2Res = await raceTierWave(wave2Tiers, 32000);
+          if (!winningRawUrl) {
+            const wave2Res = await raceTierWave(wave2Tiers, 28000);
             winningRawUrl = wave2Res.rawUrl;
           }
 
@@ -2806,11 +2797,12 @@ export default function App() {
     }
 
     // Chat & Multi-Format File Generation (unlimited)
-    const looksLikeFileTask =
-      /\b(make|create|write|build|generate|export|save|download)\b[\s\S]{0,60}\b(file|files|zip|pdf|csv|json|txt|html|css|js|ts|py|python|sql|xml|yaml|yml|svg|markdown|md|docx?|script|archive|project|bot)\b/i.test(
-        userPrompt
-      );
-    setThinkingLabel(looksLikeFileTask ? 'Writing files...' : 'Thinking...');
+    const chatPlan = buildThinkingPlan(userPrompt || resolvedVoiceText, {
+      mode: 'chat',
+      hasMedia: currentAttachments.some((a) => a.type !== 'audio'),
+      hasVoice: Boolean(currentVoice),
+    });
+    setThinkingLabel(chatPlan.activeLabel);
     try {
       const payloadAttachments: Array<{
         name: string;
@@ -2914,22 +2906,26 @@ export default function App() {
       }
 
       const parsed = extractFileArtifactsFromText(String(data.content || ''), userPrompt || resolvedVoiceText);
-      const thoughtSec = Math.max(1, Math.round((Date.now() - (thinkingStartedAtRef.current || Date.now())) / 1000));
       const realThought =
         (typeof data.thought === 'string' ? data.thought.trim() : '') ||
         parsed.thought ||
         '';
+      const finalPlan = buildThinkingPlan(userPrompt || resolvedVoiceText, {
+        mode: 'chat',
+        hasMedia: currentAttachments.some((a) => a.type !== 'audio'),
+        hasVoice: Boolean(currentVoice),
+        hasFiles: parsed.files.length > 0,
+      });
+      const mergedSteps = Array.from(
+        new Set([...finalPlan.steps, ...parsed.steps.filter((s) => s.trim().length > 0)])
+      );
       const assistantMessage: Message = {
         role: 'assistant',
         content: parsed.cleanText || String(data.content || ''),
         ...(parsed.files.length > 0 ? { generatedFiles: parsed.files } : {}),
         ...(realThought ? { thought: realThought } : {}),
-        ...(parsed.steps.length > 0 ? { steps: parsed.steps } : {}),
-        ...(realThought
-          ? { stepSummary: `Thought for ${thoughtSec}s` }
-          : parsed.stepSummary
-          ? { stepSummary: parsed.stepSummary }
-          : {}),
+        steps: mergedSteps,
+        stepSummary: parsed.files.length > 0 && parsed.stepSummary ? parsed.stepSummary : finalPlan.summaryLabel,
       };
 
       const finalHistory: Message[] = [...updatedUserHistory, assistantMessage];
@@ -3095,7 +3091,7 @@ export default function App() {
                     setNowTick(Date.now());
                     setTokenAllowance(loadOrCreateUserAllowance(currentUser.email));
                   }
-                  setProfileInitialSubView('main');
+                  setProfileInitialSubView('account');
                   setShowProfileModal(true);
                 }}
                 className="h-8 pl-1 pr-2 rounded-full bg-[#323232] hover:bg-[#3e3e3e] border border-white/10 hover:border-white/20 flex items-center gap-1.5 shadow-sm cursor-pointer transition select-none"
@@ -3161,7 +3157,7 @@ export default function App() {
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.08, duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
-                  className="text-3xl sm:text-5xl md:text-6xl font-semibold text-[#e3e3e3] tracking-tight leading-tight max-w-4xl drop-shadow-sm"
+                  className="hero-greeting text-[26px] sm:text-4xl md:text-[42px] text-[#e8eaed] leading-[1.22] max-w-3xl"
                 >
                   What would you like to explore today?
                 </motion.h1>
@@ -3184,7 +3180,7 @@ export default function App() {
                   {msg.role === 'user' ? (
                     <div className="max-w-[85%] sm:max-w-[75%] flex flex-col items-end">
                       <div
-                        className="w-full bg-[#1b365d] text-[#f3f6fc] px-4 py-2.5 rounded-[22px] text-[15px] leading-relaxed break-words border border-[#2c4d7c]/45 space-y-2.5 shadow-sm"
+                        className="w-full chat-message-font bg-[#1b365d] text-[#f3f6fc] px-4 py-2.5 rounded-[22px] text-[15px] leading-relaxed break-words border border-[#2c4d7c]/45 space-y-2.5 shadow-sm"
                       >
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-0.5 pb-0.5">
@@ -3631,18 +3627,18 @@ export default function App() {
           )}
           </AnimatePresence>
 
-          {/* Rotating 5-Color Glowing Border */}
+          {/* Narrow Rotating Glowing Border Prompt Box */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
-            className="rotating-border-wrapper shadow-2xl"
+            className="rotating-border-wrapper"
           >
             <div className="rotating-conic-glow"></div>
             <div className="rotating-conic-sharp"></div>
 
             <div 
-              className="relative bg-[#252525] rounded-[24px] p-3 sm:p-4 z-20 w-full cursor-text"
+              className="relative bg-[#212124] rounded-[24px] p-3 sm:p-4 z-20 w-full cursor-text"
               onClick={(e) => {
                 const target = e.target as HTMLElement;
                 if (!target.closest('button') && !target.closest('#upload-menu')) {
@@ -3790,7 +3786,7 @@ export default function App() {
                   }
                 }}
                 placeholder={getPlaceholderText()}
-                className="w-full bg-transparent text-white placeholder-[#7e7e7e] text-[15px] sm:text-[16px] outline-none mb-3 resize-none max-h-32 min-h-[36px] caret-white relative z-30 touch-pan-y"
+                className="w-full chat-message-font bg-transparent text-white placeholder-[#7e7e7e] text-[15px] sm:text-[16px] outline-none mb-3 resize-none max-h-32 min-h-[36px] caret-white relative z-30 touch-pan-y"
               ></textarea>
 
               <div className="flex items-center justify-between pt-1">

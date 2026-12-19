@@ -34,7 +34,7 @@ export type PhotoAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type PhotoQuality = 'standard' | 'hd' | 'ultra';
 
 export type VideoAspectRatio = '16:9' | '9:16' | '1:1';
-export type VideoDuration = 5 | 10;
+export type VideoDuration = 3 | 5;
 export type VideoQuality = '480p' | '720p' | '1080p';
 
 export type AspectRatio = PhotoAspectRatio;

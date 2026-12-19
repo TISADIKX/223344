@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import {
+  Copy,
+  Check,
+  Download,
+  Play,
+  Square,
+  ThumbsUp,
+  ThumbsDown,
+  RotateCw,
+  ChevronRight,
+} from 'lucide-react';
 import { marked } from 'marked';
 import { GeneratedFileArtifact } from '../types';
 import { downloadGeneratedArtifact } from '../lib/fileGenerator';
@@ -342,7 +353,6 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
 
   const segments = useMemo(() => splitMarkdownAndCodeBlocks(displayedText), [displayedText]);
   const isRevealFinished = displayedText.length >= content.length;
-  const trimmedThought = (thought || '').trim();
   const realSteps = useMemo(
     () =>
       Array.isArray(steps)
@@ -357,7 +367,7 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
         : [],
     [steps]
   );
-  const hasRealReasoning = trimmedThought.length > 0 || realSteps.length > 0;
+  const hasRealReasoning = realSteps.length > 0;
 
   const handleCopyFull = async () => {
     try {
@@ -424,38 +434,37 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
 
   return (
     <div className="w-full">
-      {/* Real AI Thought Disclosure (only shown when genuine model thought or file steps exist) */}
+      {/* Step-by-step Summary (header keeps starburst icon, ticks live inside circled right side of steps) */}
       {hasRealReasoning && (
         <div className="mb-2.5">
           <div className="flex items-center justify-between gap-2 max-w-2xl">
             <button
               type="button"
               onClick={() => setStepsExpanded((p) => !p)}
-              className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#9ca3af] hover:text-[#e5e7eb] transition cursor-pointer select-none min-w-0"
+              className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#b4b8c0] hover:text-white transition cursor-pointer select-none min-w-0"
+              aria-expanded={stepsExpanded}
             >
               <ClaudeStarburstIcon className="w-4 h-4" active={false} />
               <span className="truncate">
-                {stepSummary ||
-                  (realSteps.length > 0
-                    ? `${realSteps.length} ${realSteps.length === 1 ? 'step' : 'steps'}`
-                    : 'Thought process')}
+                {stepSummary && !/^Thought for\s+\d+/i.test(stepSummary)
+                  ? stepSummary
+                  : `Completed · ${realSteps.length} ${realSteps.length === 1 ? 'step' : 'steps'}`}
               </span>
             </button>
             <button
               type="button"
               onClick={() => setStepsExpanded((p) => !p)}
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#9ca3af] hover:text-white hover:bg-white/[0.08] transition cursor-pointer shrink-0"
-              title={stepsExpanded ? 'Hide thinking' : 'See what AI thought'}
-              aria-label={stepsExpanded ? 'Hide thinking' : 'See what AI thought'}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[#9ca3af] hover:text-white hover:bg-white/[0.08] transition cursor-pointer shrink-0"
+              title={stepsExpanded ? 'Hide steps' : 'Show steps'}
+              aria-label={stepsExpanded ? 'Hide steps' : 'Show steps'}
               aria-expanded={stepsExpanded}
             >
-              <span
-                className={`material-symbols-outlined text-[18px] leading-none transition-transform duration-150 ${
+              <ChevronRight
+                className={`w-4 h-4 transition-transform duration-150 ${
                   stepsExpanded ? 'rotate-90 text-white' : ''
                 }`}
-              >
-                chevron_right
-              </span>
+                strokeWidth={1.75}
+              />
             </button>
           </div>
 
@@ -468,22 +477,21 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                 className="overflow-hidden"
               >
-                <div className="mt-1.5 mb-2.5 rounded-2xl bg-[#1f2024] border border-white/[0.08] px-3.5 py-3 space-y-2 text-[13px] text-[#b4b8c0] max-w-2xl">
-                  {trimmedThought && (
-                    <div className="whitespace-pre-wrap leading-relaxed text-[#b8bcc4]">
-                      {trimmedThought}
+                <div className="mt-1.5 mb-2.5 rounded-2xl bg-[#1f2024] border border-white/[0.08] px-3.5 py-3 space-y-2.5 max-w-2xl">
+                  {realSteps.map((step, sIdx) => (
+                    <div
+                      key={sIdx}
+                      className="flex items-center justify-between gap-3 text-[13px] leading-snug text-[#d4d8df]"
+                    >
+                      <span className="min-w-0 flex-1">{step}</span>
+                      <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/45 flex items-center justify-center shrink-0">
+                        <Check
+                          className="w-3 h-3 text-emerald-400"
+                          strokeWidth={2.75}
+                        />
+                      </span>
                     </div>
-                  )}
-                  {realSteps.length > 0 && (
-                    <div className={trimmedThought ? 'pt-2 border-t border-white/[0.07] space-y-1.5' : 'space-y-1.5'}>
-                      {realSteps.map((step, sIdx) => (
-                        <div key={sIdx} className="flex items-start gap-2.5 text-[12.5px] leading-relaxed">
-                          <span className="mt-[7px] w-1.5 h-1.5 rounded-full bg-[#8e9299] shrink-0" />
-                          <span>{step}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  ))}
                 </div>
               </motion.div>
             )}
@@ -522,50 +530,52 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
         </>
       )}
 
-      {/* Uniform Action Bar — identical icon & hitbox sizes across all 6 options */}
+      {/* Uniform Action Bar — compact, optically matched Lucide icons across all 6 buttons */}
       {isRevealFinished && content.trim().length > 0 && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.2 }}
-          className="mt-3 flex items-center gap-1.5 text-[#8e9299]"
+          className="mt-2.5 flex items-center gap-1 text-[#8e9299]"
         >
           <button
             type="button"
             onClick={handleCopyFull}
-            className="w-9 h-9 rounded-lg flex items-center justify-center hover:text-white hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-md flex items-center justify-center hover:text-white hover:bg-white/[0.06] transition cursor-pointer shrink-0"
             title={copiedFull ? 'Copied' : 'Copy response'}
             aria-label="Copy response"
           >
-            <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-              {copiedFull ? 'check' : 'content_copy'}
-            </span>
+            {copiedFull ? (
+              <Check className="w-[15px] h-[15px]" strokeWidth={1.75} />
+            ) : (
+              <Copy className="w-[15px] h-[15px]" strokeWidth={1.75} />
+            )}
           </button>
 
           <button
             type="button"
             onClick={handleDownloadAsText}
-            className="w-9 h-9 rounded-lg flex items-center justify-center hover:text-white hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-md flex items-center justify-center hover:text-white hover:bg-white/[0.06] transition cursor-pointer shrink-0"
             title={generatedFiles?.length ? 'Download file' : 'Export markdown'}
             aria-label="Download or export"
           >
-            <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-              download
-            </span>
+            <Download className="w-[15px] h-[15px]" strokeWidth={1.75} />
           </button>
 
           <button
             type="button"
             onClick={handleSpeakToggle}
-            className={`w-9 h-9 rounded-lg flex items-center justify-center hover:bg-white/[0.06] transition cursor-pointer shrink-0 ${
+            className={`w-7 h-7 rounded-md flex items-center justify-center hover:bg-white/[0.06] transition cursor-pointer shrink-0 ${
               isSpeaking ? 'text-[#8cc2ff]' : 'hover:text-white'
             }`}
             title={isSpeaking ? 'Stop reading' : 'Read aloud'}
             aria-label={isSpeaking ? 'Stop reading' : 'Read aloud'}
           >
-            <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-              {isSpeaking ? 'stop_circle' : 'play_arrow'}
-            </span>
+            {isSpeaking ? (
+              <Square className="w-[13px] h-[13px]" strokeWidth={1.75} />
+            ) : (
+              <Play className="w-[15px] h-[15px]" strokeWidth={1.75} />
+            )}
           </button>
 
           {onFeedback && (
@@ -573,29 +583,25 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
               <button
                 type="button"
                 onClick={() => onFeedback('up')}
-                className={`w-9 h-9 rounded-lg flex items-center justify-center hover:bg-white/[0.06] transition cursor-pointer shrink-0 ${
+                className={`w-7 h-7 rounded-md flex items-center justify-center hover:bg-white/[0.06] transition cursor-pointer shrink-0 ${
                   feedback === 'up' ? 'text-emerald-400' : 'hover:text-white'
                 }`}
                 title="Good response"
                 aria-label="Good response"
               >
-                <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-                  thumb_up
-                </span>
+                <ThumbsUp className="w-[15px] h-[15px]" strokeWidth={1.75} />
               </button>
 
               <button
                 type="button"
                 onClick={() => onFeedback('down')}
-                className={`w-9 h-9 rounded-lg flex items-center justify-center hover:bg-white/[0.06] transition cursor-pointer shrink-0 ${
+                className={`w-7 h-7 rounded-md flex items-center justify-center hover:bg-white/[0.06] transition cursor-pointer shrink-0 ${
                   feedback === 'down' ? 'text-rose-400' : 'hover:text-white'
                 }`}
                 title="Needs improvement"
                 aria-label="Needs improvement"
               >
-                <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-                  thumb_down
-                </span>
+                <ThumbsDown className="w-[15px] h-[15px]" strokeWidth={1.75} />
               </button>
             </>
           )}
@@ -604,13 +610,11 @@ export const AssistantMessageContent: React.FC<AssistantMessageContentProps> = (
             <button
               type="button"
               onClick={onRegenerate}
-              className="w-9 h-9 rounded-lg flex items-center justify-center hover:text-white hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+              className="w-7 h-7 rounded-md flex items-center justify-center hover:text-white hover:bg-white/[0.06] transition cursor-pointer shrink-0"
               title="Regenerate response"
               aria-label="Regenerate response"
             >
-              <span className="material-symbols-outlined text-[18px] leading-none inline-flex items-center justify-center w-[18px] h-[18px]">
-                refresh
-              </span>
+              <RotateCw className="w-[15px] h-[15px]" strokeWidth={1.75} />
             </button>
           )}
         </motion.div>
