@@ -3490,46 +3490,62 @@ async function readGradioSseWithProgress(
   timeoutMs: number,
   startPct: number,
   endPct: number,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  initialActivityMs: number = 12000
 ): Promise<{ sseText: string | null; quotaExceeded: boolean }> {
-  const sseRes = await fetch(sseUrl, {
-    headers,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!sseRes.ok || !sseRes.body) return { sseText: null, quotaExceeded: false };
+  const sseCtrl = new AbortController();
+  const hardTimer = setTimeout(() => sseCtrl.abort(), timeoutMs);
+  let sawAnyChunk = false;
+  const idleTimer = setTimeout(() => {
+    if (!sawAnyChunk) sseCtrl.abort();
+  }, initialActivityMs);
 
-  const reader = sseRes.body.getReader();
-  const decoder = new TextDecoder();
-  let fullText = '';
-  let bestRatio = 0.04;
+  try {
+    const sseRes = await fetch(sseUrl, {
+      headers,
+      signal: sseCtrl.signal,
+    });
+    if (!sseRes.ok || !sseRes.body) return { sseText: null, quotaExceeded: false };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    fullText += chunk;
+    const reader = sseRes.body.getReader();
+    const decoder = new TextDecoder();
+    let fullText = '';
+    let bestRatio = 0.04;
 
-    const indexMatch = chunk.match(/"index":\s*(\d+)\s*,\s*"length":\s*(\d+)/);
-    if (indexMatch) {
-      const idx = Number(indexMatch[1]);
-      const len = Math.max(1, Number(indexMatch[2]));
-      bestRatio = Math.max(bestRatio, Math.min(0.97, (idx + 1) / len));
-      onProgress?.(Math.round(startPct + bestRatio * (endPct - startPct)));
-    } else if (chunk.includes('heartbeat') || chunk.includes('generating')) {
-      bestRatio = Math.min(0.95, bestRatio + 0.07);
-      onProgress?.(Math.round(startPct + bestRatio * (endPct - startPct)));
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        sawAnyChunk = true;
+      }
+      const chunk = decoder.decode(value, { stream: true });
+      fullText += chunk;
+
+      const indexMatch = chunk.match(/"index":\s*(\d+)\s*,\s*"length":\s*(\d+)/);
+      if (indexMatch) {
+        const idx = Number(indexMatch[1]);
+        const len = Math.max(1, Number(indexMatch[2]));
+        bestRatio = Math.max(bestRatio, Math.min(0.97, (idx + 1) / len));
+        onProgress?.(Math.round(startPct + bestRatio * (endPct - startPct)));
+      } else if (chunk.includes('heartbeat') || chunk.includes('generating')) {
+        bestRatio = Math.min(0.95, bestRatio + 0.07);
+        onProgress?.(Math.round(startPct + bestRatio * (endPct - startPct)));
+      }
+
+      if (fullText.includes('event: error')) {
+        const quotaExceeded = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(fullText);
+        try {
+          await reader.cancel();
+        } catch {}
+        return { sseText: null, quotaExceeded };
+      }
     }
 
-    if (fullText.includes('event: error')) {
-      const quotaExceeded = /ZeroGPU quota|exceeded your.*quota|runs limit/i.test(fullText);
-      try {
-        await reader.cancel();
-      } catch {}
-      return { sseText: null, quotaExceeded };
-    }
+    return { sseText: fullText, quotaExceeded: false };
+  } finally {
+    clearTimeout(hardTimer);
+    clearTimeout(idleTimer);
   }
-
-  return { sseText: fullText, quotaExceeded: false };
 }
 
 interface LiveVideoSpaceTier {
@@ -3621,46 +3637,8 @@ const LIVE_VIDEO_SPACE_TIERS: LiveVideoSpaceTier[] = [
     model: 'Lightricks/LTX-2.3-CPU',
     baseUrl: 'https://werecooking-ltx-2-3-cpu.hf.space',
     endpoint: '/generate',
-    timeoutMs: 85000,
+    timeoutMs: 32000,
     startPct: 25,
-    endPct: 80,
-    isCpu: true,
-    buildPayload: (wanPrompt, _aspectRatio, duration) => [
-      wanPrompt,
-      null,
-      [],
-      0.6,
-      false,
-      duration <= 3 ? 2 : 3,
-      6,
-      -1,
-    ],
-  },
-  {
-    model: 'Lightricks/LTX-2.3-CPU',
-    baseUrl: 'https://azsrs-ltx-2-3-cpu.hf.space',
-    endpoint: '/generate',
-    timeoutMs: 85000,
-    startPct: 26,
-    endPct: 80,
-    isCpu: true,
-    buildPayload: (wanPrompt, _aspectRatio, duration) => [
-      wanPrompt,
-      null,
-      [],
-      0.6,
-      false,
-      duration <= 3 ? 2 : 3,
-      6,
-      -1,
-    ],
-  },
-  {
-    model: 'Lightricks/LTX-2.3-CPU',
-    baseUrl: 'https://mahmoudahmed1997-ltx-2-3-cpu.hf.space',
-    endpoint: '/generate',
-    timeoutMs: 85000,
-    startPct: 27,
     endPct: 80,
     isCpu: true,
     buildPayload: (wanPrompt, _aspectRatio, duration) => [
@@ -4093,13 +4071,12 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
       return;
     }
 
-    // 2. Try verified RUNNING Text-to-Video Spaces sequentially.
-    // On ZeroGPU quota limit, skip remaining ZeroGPU tiers immediately but STILL try non-ZeroGPU CPU Spaces.
+    // 2. Try verified RUNNING Text-to-Video Spaces sequentially; on ZeroGPU quota limit hand off fast to browser IP
     let quotaErrors = 0;
     let sawZeroGpuQuota = false;
     for (const tier of LIVE_VIDEO_SPACE_TIERS) {
-      if (quotaErrors >= 2 && !tier.isCpu) {
-        continue;
+      if (quotaErrors >= 2) {
+        break;
       }
       const result = await generateViaLiveSpaceTier(
         tier,
@@ -4122,6 +4099,8 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
         quotaErrors += 1;
         if (quotaErrors >= 2) {
           sawZeroGpuQuota = true;
+          job.quotaLimited = true;
+          break;
         }
       }
     }

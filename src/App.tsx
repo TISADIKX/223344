@@ -619,9 +619,9 @@ export default function App() {
         if (prev < floor) {
           return Math.min(floor, prev + 3);
         }
-        // Smooth adaptive cadence when waiting on GPU queue, synthesis, or mastering so % never stops at 72%
-        const stride = prev < 50 ? 2 : prev < 75 ? 3 : prev < 89 ? 5 : 9;
-        if (prev < 98 && tick % stride === 0) {
+        // Smooth adaptive cadence when waiting on GPU queue or synthesis; final steps advance 97->100 only on completion
+        const stride = prev < 50 ? 2 : prev < 75 ? 3 : prev < 88 ? 5 : 10;
+        if (prev < 96 && tick % stride === 0) {
           return prev + 1;
         }
         return prev;
@@ -2251,7 +2251,7 @@ export default function App() {
             let sawActiveProgress = false;
             const initialActivityTimeout = setTimeout(() => {
               if (!sawActiveProgress) sseCtrl.abort();
-            }, 26000);
+            }, 13000);
 
             const sseRes = await fetch(`${spaceBase}/gradio_api/call${endpoint}/${eventId}`, {
               signal: sseCtrl.signal,
@@ -2440,7 +2440,7 @@ export default function App() {
             } else {
               let activeJobId = startData?.jobId;
               let consecutiveServerErrors = 0;
-              for (let pollIdx = 0; activeJobId && !finalVideoUrl && pollIdx < 110; pollIdx++) {
+              for (let pollIdx = 0; activeJobId && !finalVideoUrl && pollIdx < 55; pollIdx++) {
                 if (isCancelled()) return;
                 await new Promise((r) => setTimeout(r, 900));
                 if (isCancelled()) return;
@@ -2568,41 +2568,7 @@ export default function App() {
                 -1,
               ],
               startPct: 25,
-              timeoutMs: 85000,
-              isCpu: true,
-            },
-            {
-              baseUrl: 'https://azsrs-ltx-2-3-cpu.hf.space',
-              endpoint: '/generate',
-              payload: [
-                wanPrompt,
-                null,
-                [],
-                0.6,
-                false,
-                selectedDuration <= 3 ? 2 : 3,
-                6,
-                -1,
-              ],
-              startPct: 26,
-              timeoutMs: 85000,
-              isCpu: true,
-            },
-            {
-              baseUrl: 'https://mahmoudahmed1997-ltx-2-3-cpu.hf.space',
-              endpoint: '/generate',
-              payload: [
-                wanPrompt,
-                null,
-                [],
-                0.6,
-                false,
-                selectedDuration <= 3 ? 2 : 3,
-                6,
-                -1,
-              ],
-              startPct: 27,
-              timeoutMs: 85000,
+              timeoutMs: 32000,
               isCpu: true,
             },
             {
@@ -2763,20 +2729,26 @@ export default function App() {
             videoBlobUrlsRef.current[finalVideoUrl] = finalVideoUrl;
             setVideoBlobUrls((prev) => ({ ...prev, [finalVideoUrl!]: finalVideoUrl! }));
           } else {
-            const conformedBlobUrl = await conformVideoToSettingsInBrowser(
-              finalVideoUrl,
-              selectedDuration,
-              selectedAspect,
-              selectedQuality,
-              serverMastered,
-              (pct) => advanceVideoFloor(pct)
-            );
+            const conformedBlobUrl = await Promise.race([
+              conformVideoToSettingsInBrowser(
+                finalVideoUrl,
+                selectedDuration,
+                selectedAspect,
+                selectedQuality,
+                serverMastered,
+                (pct) => advanceVideoFloor(pct)
+              ).catch(() => null),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 18000)),
+            ]);
             if (isCancelled()) return;
             if (conformedBlobUrl) {
               videoBlobUrlsRef.current[finalVideoUrl] = conformedBlobUrl;
               setVideoBlobUrls((prev) => ({ ...prev, [finalVideoUrl!]: conformedBlobUrl }));
             } else {
-              await preloadVideoInMemory(finalVideoUrl);
+              await Promise.race([
+                preloadVideoInMemory(finalVideoUrl),
+                new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+              ]);
             }
           }
 

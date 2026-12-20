@@ -913,12 +913,25 @@ async function recordCanvasWithFallbackCodecs(
         if (e.data && e.data.size > 0) chunks.push(e.data);
       };
 
+      const outType = (mimeType || recorder.mimeType || 'video/webm').split(';')[0];
       const recordedPromise = new Promise<Blob>((resolve, reject) => {
-        recorder.onstop = () => {
-          const outType = (mimeType || recorder.mimeType || 'video/webm').split(';')[0];
-          resolve(new Blob(chunks, { type: outType }));
+        let settled = false;
+        const finishStop = (blob: Blob) => {
+          if (settled) return;
+          settled = true;
+          resolve(blob);
         };
-        recorder.onerror = () => reject(new Error('MediaRecorder error'));
+        recorder.onstop = () => {
+          finishStop(new Blob(chunks, { type: outType }));
+        };
+        recorder.onerror = () => {
+          if (chunks.length > 0) {
+            finishStop(new Blob(chunks, { type: outType }));
+          } else {
+            settled = true;
+            reject(new Error('MediaRecorder error'));
+          }
+        };
       });
 
       recorder.start(250);
@@ -945,7 +958,7 @@ async function recordCanvasWithFallbackCodecs(
           const clampedElapsed = Math.min(targetMs, Math.max(0, elapsed));
           renderAtElapsed(clampedElapsed);
           const ratio = clampedElapsed / targetMs;
-          onProgress?.(Math.min(99, Math.round(progressStart + ratio * (99 - progressStart))));
+          onProgress?.(Math.min(97, Math.round(progressStart + ratio * (97 - progressStart))));
           if (elapsed >= targetMs) {
             finishLoop(elapsed);
             return;
@@ -960,7 +973,7 @@ async function recordCanvasWithFallbackCodecs(
           const clampedElapsed = Math.min(targetMs, Math.max(0, elapsed));
           renderAtElapsed(clampedElapsed);
           const ratio = clampedElapsed / targetMs;
-          onProgress?.(Math.min(99, Math.round(progressStart + ratio * (99 - progressStart))));
+          onProgress?.(Math.min(97, Math.round(progressStart + ratio * (97 - progressStart))));
           if (elapsed >= targetMs) {
             finishLoop(elapsed);
             return;
@@ -979,11 +992,21 @@ async function recordCanvasWithFallbackCodecs(
         try {
           recorder.requestData();
         } catch {}
-        recorder.stop();
+        try {
+          recorder.stop();
+        } catch {}
       }
 
-      const rawBlob = await recordedPromise;
-      stream.getTracks().forEach((t) => t.stop());
+      // Guard against Android/Chrome MediaRecorder.onstop hanging after recorder.stop()
+      const rawBlob = await Promise.race([
+        recordedPromise,
+        new Promise<Blob>((resolve) =>
+          setTimeout(() => resolve(new Blob(chunks, { type: outType })), 2500)
+        ),
+      ]);
+      try {
+        stream.getTracks().forEach((t) => t.stop());
+      } catch {}
 
       if (rawBlob.size >= 4000) {
         const finalDurationMs = Math.min(5000, Math.max(1000, recordedElapsedMs));
@@ -1025,7 +1048,7 @@ export async function conformVideoToSettingsInBrowser(
         if (bRes.ok) sourceBlob = await bRes.blob();
       } catch {}
     } else {
-      const res = await fetch(videoUrl, { signal: AbortSignal.timeout(30000) });
+      const res = await fetch(videoUrl, { signal: AbortSignal.timeout(16000) });
       if (!res.ok) return null;
       const blob = await res.blob();
       if (blob.size < 4000) return null;
