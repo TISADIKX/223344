@@ -4449,7 +4449,7 @@ async function generateViaColabGpuVideo(
         duration: targetSeconds,
         aspect_ratio: aspectRatio,
         quality,
-        steps: 24,
+        steps: 12,
       }),
       signal: AbortSignal.timeout(180000),
     });
@@ -4458,7 +4458,7 @@ async function generateViaColabGpuVideo(
       return null;
     }
 
-    const colabModelHeader = res.headers.get('x-colab-model') || 'GoogleColab-Wan2.1-T4';
+    const colabModelHeader = res.headers.get('x-colab-model') || 'GoogleColab-LTX-Video-T4';
     const cType = (res.headers.get('content-type') || '').toLowerCase();
     let vidBuf: Buffer | null = null;
 

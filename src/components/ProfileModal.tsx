@@ -690,11 +690,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                             <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
                               <SettingsMenuRow
-                                icon="music_note"
-                                label="Media & Google Colab GPU"
-                                onClick={() => navigateTo('media')}
-                              />
-                              <SettingsMenuRow
                                 icon="help"
                                 label="Help"
                                 onClick={() => navigateTo('help')}
@@ -753,11 +748,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             </div>
 
                             <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
-                              <SettingsMenuRow
-                                icon="music_note"
-                                label="Media & Google Colab GPU"
-                                onClick={() => navigateTo('media')}
-                              />
                               <SettingsMenuRow
                                 icon="help"
                                 label="Help"
@@ -1166,10 +1156,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               </div>
                               <div className="min-w-0 flex-1">
                                 <p className="text-[14.5px] font-medium text-[#f2f2f4]">
-                                  Remote T4 GPU Video & Photo Worker
+                                  Remote T4 GPU Worker (Hugging Face LTX-Video)
                                 </p>
                                 <p className="text-[12.5px] text-[#8e8e93] leading-relaxed mt-0.5">
-                                  Run the notebook in Google Colab with T4 GPU enabled, then paste the generated HTTPS URL below.
+                                  Run the lightweight LTX-Video notebook in Google Colab with T4 GPU enabled, then paste the generated HTTPS URL below.
                                 </p>
                               </div>
                             </div>
