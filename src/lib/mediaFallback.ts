@@ -395,6 +395,23 @@ export async function generatePhotoDirectlyInBrowser(
       if (quotaHits >= 2) break;
     }
   }
+
+  // Fallback to Pollinations FLUX direct image fetch if HF ZeroGPU Spaces hit IP quota
+  try {
+    const pUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+      fullPrompt.slice(0, 460)
+    )}?width=${Math.min(1024, fluxW)}&height=${Math.min(1024, fluxH)}&seed=${seed}&nologo=true&enhance=false&model=flux`;
+    const pRes = await fetch(pUrl, { signal: AbortSignal.timeout(16000) });
+    if (pRes.ok) {
+      const blob = await pRes.blob();
+      if (blob.size > 4000) {
+        return await blobToDataUrl(blob);
+      }
+    }
+  } catch {
+    // Ignore browser Pollinations error
+  }
+
   return null;
 }
 
@@ -572,29 +589,9 @@ export async function editPhotoDirectlyInBrowser(
       ],
       timeoutMs: 36000,
     },
-    {
-      baseUrl: 'https://sudemai-omnigen.hf.space',
-      endpoint: '/generate_image',
-      isCpu: true,
-      buildPayload: (uploadedPath, fileName) => [
-        `${editInstruction} <img><|image_1|></img>`,
-        makeFileData('https://sudemai-omnigen.hf.space', uploadedPath, fileName),
-        null,
-        null,
-        512,
-        512,
-        2.5,
-        1.6,
-        12,
-        Math.floor(Math.random() * 2147483647),
-        true,
-      ],
-      timeoutMs: 65000,
-    },
   ];
 
-  // Run sequentially to preserve ZeroGPU quota; skip remaining ZeroGPU Spaces after 2 quota hits,
-  // while still trying the non-ZeroGPU OmniGen CPU Space.
+  // Run sequentially to preserve ZeroGPU quota; skip remaining ZeroGPU Spaces after 2 quota hits.
   let quotaHits = 0;
   for (const sp of editAttempts) {
     if (quotaHits >= 2 && !sp.isCpu) continue;
@@ -1301,24 +1298,23 @@ export async function generateMultiKeyframeMotionVideoInBrowser(
     }
   };
 
-  // Fetch up to 2 distinct keyframes SEQUENTIALLY (preserves ZeroGPU IP quota!)
+  // Fetch up to 2 distinct keyframes SEQUENTIALLY (server keyframe handles Colab / HF / Pollinations / Horde reliably)
   const frames: HTMLImageElement[] = [];
   for (let i = 0; i < 2; i++) {
-    const u = await generatePhotoDirectlyInBrowser(sceneCues[i], photoAspect, i === 0 ? 'hd' : 'standard');
-    if (u) {
-      const img = await loadBitmap(u);
-      if (img) frames.push(img);
-    }
-    onProgress?.(Math.min(79, 55 + (i + 1) * 12));
-    if (!u && i === 0) {
-      // One server fallback attempt only if direct browser call returned nothing
-      const srvImg = await fetchServerKeyframe(sceneCues[0]);
-      if (srvImg) {
-        frames.push(srvImg);
-      } else {
-        break;
+    let img: HTMLImageElement | null = null;
+    const srvImg = await fetchServerKeyframe(sceneCues[i]);
+    if (srvImg) {
+      img = srvImg;
+    } else {
+      const u = await generatePhotoDirectlyInBrowser(sceneCues[i], photoAspect, i === 0 ? 'hd' : 'standard');
+      if (u) {
+        img = await loadBitmap(u);
       }
     }
+    if (img) {
+      frames.push(img);
+    }
+    onProgress?.(Math.min(79, 55 + (i + 1) * 12));
   }
 
   if (frames.length === 0) {

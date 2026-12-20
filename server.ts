@@ -4,6 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
+import dns from 'dns';
+import net from 'net';
 import { exec, spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -95,6 +97,140 @@ function markXkiroModelCooldown(model: string, status: number): void {
     xkiroUnavailableCache.set(model, now + 35 * 1000);
   } else if (status === 504) {
     xkiroUnavailableCache.set(model, now + 10 * 1000);
+  }
+}
+
+const COLAB_GPU_URL_ENV = (process.env.COLAB_GPU_URL || '').trim();
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!clean) return true;
+  if (clean.startsWith('::ffff:')) {
+    return isPrivateOrBlockedIp(clean.slice(7));
+  }
+  const version = net.isIP(clean);
+  if (version === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80') || clean.startsWith('ff')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function sanitizeColabGpuUrl(rawUrl: unknown): Promise<string | null> {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 320) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.port && parsed.port !== '443') return null;
+
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host.length > 200) return null;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host === 'metadata.google.internal' ||
+    net.isIP(host) !== 0
+  ) {
+    return null;
+  }
+
+  try {
+    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
+    if (!Array.isArray(records) || records.length === 0) return null;
+    for (const rec of records) {
+      if (isPrivateOrBlockedIp(rec.address)) return null;
+    }
+  } catch {
+    return null;
+  }
+
+  return parsed.origin;
+}
+
+async function resolveColabGpuUrl(clientUrl?: unknown): Promise<string | null> {
+  const fromClient = await sanitizeColabGpuUrl(clientUrl);
+  if (fromClient) return fromClient;
+  if (COLAB_GPU_URL_ENV) {
+    return await sanitizeColabGpuUrl(COLAB_GPU_URL_ENV);
+  }
+  return null;
+}
+
+async function probeColabGpuHealth(colabUrl: string): Promise<{
+  ok: boolean;
+  gpu?: string;
+  videoModel?: string;
+  imageModel?: string;
+  mode?: 'fastapi' | 'gradio';
+  latencyMs: number;
+  error?: string;
+}> {
+  const start = Date.now();
+  try {
+    const res = await fetch(`${colabUrl}/health`, {
+      signal: AbortSignal.timeout(7000),
+    });
+    if (res.ok) {
+      const data: any = await res.json().catch(() => ({}));
+      if (data?.ok) {
+        return {
+          ok: true,
+          gpu: typeof data.gpu === 'string' ? data.gpu : 'Google Colab GPU',
+          videoModel: typeof data.video_model === 'string' ? data.video_model : undefined,
+          imageModel: typeof data.image_model === 'string' ? data.image_model : undefined,
+          mode: 'fastapi',
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+    const gradioRes = await fetch(`${colabUrl}/gradio_api/info`, {
+      signal: AbortSignal.timeout(6000),
+    });
+    if (gradioRes.ok) {
+      return {
+        ok: true,
+        gpu: 'Google Colab Gradio GPU',
+        mode: 'gradio',
+        latencyMs: Date.now() - start,
+      };
+    }
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      error: `Colab endpoint returned HTTP ${res.status}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      error: err?.message || 'Unable to reach Colab GPU URL',
+    };
   }
 }
 
@@ -1810,12 +1946,114 @@ async function generateOrSubmitAiHordePhoto(
   }
 }
 
-// Unified Hugging Face-only best photo generator (sequential to avoid exhausting shared ZeroGPU IP quota/runs limit)
+// Reliable Pollinations FLUX photo generation fallback (works cleanly when HF ZeroGPU quota is saturated)
+async function generatePollinationsPhotoBuffer(
+  fullPrompt: string,
+  width: number,
+  height: number
+): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
+  const clampedW = Math.max(512, Math.min(1024, Math.round(width / 32) * 32));
+  const clampedH = Math.max(512, Math.min(1024, Math.round(height / 32) * 32));
+  const safePrompt = fullPrompt.slice(0, 480);
+  const seed = Math.floor(Math.random() * 2147483647);
+
+  for (const model of ['flux', 'turbo']) {
+    try {
+      const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        safePrompt
+      )}?width=${clampedW}&height=${clampedH}&seed=${seed}&nologo=true&enhance=false&model=${model}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      if (!res.ok) continue;
+      const cType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!cType.startsWith('image/')) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 5000) {
+        return {
+          buffer: buf,
+          mimeType: detectServerImageMime(buf, 'image/jpeg'),
+          provider: model === 'flux' ? 'Pollinations-FLUX' : 'Pollinations-Turbo',
+        };
+      }
+    } catch {
+      // Try next Pollinations model
+    }
+  }
+  return null;
+}
+
+async function generatePhotoViaColabGpu(
+  colabUrl: string,
+  fullPrompt: string,
+  width: number,
+  height: number
+): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
+  try {
+    const res = await fetch(`${colabUrl}/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: fullPrompt.slice(0, 600),
+        width: Math.max(512, Math.min(1024, width)),
+        height: Math.max(512, Math.min(1024, height)),
+        steps: 4,
+      }),
+      signal: AbortSignal.timeout(28000),
+    });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 4000) {
+      return {
+        buffer: buf,
+        mimeType: detectServerImageMime(buf, 'image/jpeg'),
+        provider: 'GoogleColab-SDXL-Turbo',
+      };
+    }
+  } catch (err: any) {
+    console.warn('Colab GPU image error:', err?.message || err);
+  }
+  return null;
+}
+
+async function editPhotoViaColabGpu(
+  colabUrl: string,
+  sourceBuffer: Buffer,
+  editInstruction: string,
+  strength: number
+): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
+  try {
+    const res = await fetch(`${colabUrl}/edit-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: editInstruction.slice(0, 600),
+        image_base64: sourceBuffer.toString('base64'),
+        strength: Math.max(0.35, Math.min(0.85, strength)),
+        steps: 5,
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 4000) {
+      return {
+        buffer: buf,
+        mimeType: detectServerImageMime(buf, 'image/jpeg'),
+        provider: 'GoogleColab-SDXL-Edit',
+      };
+    }
+  } catch (err: any) {
+    console.warn('Colab GPU edit error:', err?.message || err);
+  }
+  return null;
+}
+
+// Unified reliable photo generator: Colab GPU (if configured) -> HF Inference -> HF ZeroGPU Spaces -> Pollinations FLUX -> AI Horde
 async function generateReliablePhoto(
   compiledScenePrompt: string,
   aspectRatio: PhotoAspectOption,
   quality: PhotoQualityOption,
-  clientToken?: string
+  clientToken?: string,
+  colabUrl?: string | null
 ): Promise<{ buffer: Buffer | null; mimeType: string; provider: string; hordeJobId?: string }> {
   const { width, height, fluxWidth, fluxHeight, jpegQ } = getPhotoDimensions(aspectRatio, quality);
   const framingHint =
@@ -1829,6 +2067,15 @@ async function generateReliablePhoto(
   const fluxSteps = quality === 'ultra' ? 6 : 4;
   const zImageRes = getZImageResolutionLabel(aspectRatio);
   const negPrompt = 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry';
+
+  // 0. Try connected Google Colab GPU worker first if configured
+  if (colabUrl) {
+    const colabRes = await generatePhotoViaColabGpu(colabUrl, fullPrompt, fluxWidth, fluxHeight);
+    if (colabRes) {
+      const out = await enhanceAndFormatPhoto(colabRes.buffer, colabRes.mimeType, width, height, jpegQ);
+      return { ...out, provider: colabRes.provider };
+    }
+  }
 
   // 1. Try Hugging Face Inference Router first if configured
   const infRes = await generateHuggingFaceInferencePhoto(fullPrompt, fluxWidth, fluxHeight, clientToken);
@@ -1934,17 +2181,31 @@ async function generateReliablePhoto(
     const elapsed = Date.now() - start;
     if (elapsed < 3500) {
       consecutiveFastFails += 1;
-      // Fail fast to hand off immediately to the user's fresh browser IP if server ZeroGPU quota is hit
       if (consecutiveFastFails >= 2) break;
     } else {
       consecutiveFastFails = 0;
     }
   }
 
+  // 3. Fast Pollinations FLUX fallback when HF ZeroGPU quota is saturated
+  const pollRes = await generatePollinationsPhotoBuffer(fullPrompt, fluxWidth, fluxHeight);
+  if (pollRes) {
+    const out = await enhanceAndFormatPhoto(pollRes.buffer, pollRes.mimeType, width, height, jpegQ);
+    return { ...out, provider: pollRes.provider };
+  }
+
+  // 4. Active AI Horde worker fallback (bounded poll)
+  const hordeRes = await generateOrSubmitAiHordePhoto(fullPrompt, aspectRatio, 18000);
+  if (hordeRes.buffer) {
+    const out = await enhanceAndFormatPhoto(hordeRes.buffer, 'image/webp', width, height, jpegQ);
+    return { ...out, provider: 'AIHorde-SD', hordeJobId: hordeRes.jobId };
+  }
+
   return {
     buffer: null,
     mimeType: 'image/jpeg',
     provider: 'HuggingFace',
+    ...(hordeRes.jobId ? { hordeJobId: hordeRes.jobId } : {}),
   };
 }
 
@@ -2279,15 +2540,93 @@ function buildFallbackPhotoEditPlan(editInstruction: string): PhotoEditPlan {
   };
 }
 
+async function planPhotoEditWithGeminiVision(
+  sourceDataUrl: string,
+  editInstruction: string,
+  plannerPrompt: string
+): Promise<PhotoEditPlan | null> {
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!geminiKey) return null;
+  try {
+    const match = sourceDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) return null;
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: plannerPrompt },
+              { inlineData: { mimeType: match[1], data: match[2] } },
+            ],
+          },
+        ],
+      }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
+    ]);
+    const txt = response?.text || '';
+    const jsonMatch = txt.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (parsed?.mode === 'filter') {
+        const rot = Number(parsed.rotate);
+        return {
+          mode: 'filter',
+          grayscale: Boolean(parsed.grayscale),
+          sepia: Boolean(parsed.sepia),
+          invert: Boolean(parsed.invert),
+          rotate: rot === 90 || rot === 180 || rot === 270 ? rot : 0,
+          flipH: Boolean(parsed.flipH),
+          flipV: Boolean(parsed.flipV),
+          brightness: Number(parsed.brightness) || 0,
+          contrast: Number(parsed.contrast) || 1,
+          saturation: parsed.saturation !== undefined ? Number(parsed.saturation) : 1,
+          warmth: Number(parsed.warmth) || 0,
+          blur: Number(parsed.blur) || 0,
+          sharpen: parsed.sharpen !== undefined ? Number(parsed.sharpen) : 0.3,
+          vignette: Boolean(parsed.vignette),
+          vintage: Boolean(parsed.vintage),
+          cropAspect:
+            parsed.cropAspect === '1:1' ||
+            parsed.cropAspect === '16:9' ||
+            parsed.cropAspect === '9:16' ||
+            parsed.cropAspect === '4:3' ||
+            parsed.cropAspect === '3:4'
+              ? parsed.cropAspect
+              : null,
+        };
+      }
+      if (parsed?.mode === 'img2img' && typeof parsed.editedPrompt === 'string' && parsed.editedPrompt.trim().length > 10) {
+        const strength = Math.max(0.38, Math.min(0.76, Number(parsed.strength) || 0.58));
+        const targetAspect =
+          parsed.targetAspect === '1:1' ||
+          parsed.targetAspect === '16:9' ||
+          parsed.targetAspect === '9:16' ||
+          parsed.targetAspect === '4:3' ||
+          parsed.targetAspect === '3:4'
+            ? parsed.targetAspect
+            : null;
+        return {
+          mode: 'img2img',
+          editedPrompt: parsed.editedPrompt.trim().slice(0, 650),
+          strength,
+          targetAspect,
+        };
+      }
+    }
+  } catch (err: any) {
+    console.warn('Gemini photo edit planner note:', err?.message || err);
+  }
+  return null;
+}
+
 async function planPhotoEditWithXkiro(
   sourceDataUrl: string,
   additionalDataUrls: string[],
   editInstruction: string
 ): Promise<PhotoEditPlan> {
-  if (!XKIRO_API_KEY) {
-    return buildFallbackPhotoEditPlan(editInstruction);
-  }
-
   const plannerPrompt = `You are a precision photo-editing planner. Inspect the uploaded photo(s) carefully and read the user's edit request: "${editInstruction}".
 
 Choose ONE mode:
@@ -2302,73 +2641,80 @@ Return ONLY a raw JSON object (no markdown fences, no commentary):
 
 Strength guide for img2img: 0.44-0.54 for color/accessory tweaks, 0.56-0.64 for outfit/lighting/weather edits, 0.66-0.74 for background swap or full style conversion.`;
 
-  const contentParts: any[] = [
-    { type: 'text', text: plannerPrompt },
-    { type: 'image_url', image_url: { url: sourceDataUrl } },
-    ...additionalDataUrls.slice(0, 3).map((u) => ({
-      type: 'image_url',
-      image_url: { url: u },
-    })),
-  ];
+  if (XKIRO_API_KEY) {
+    const contentParts: any[] = [
+      { type: 'text', text: plannerPrompt },
+      { type: 'image_url', image_url: { url: sourceDataUrl } },
+      ...additionalDataUrls.slice(0, 3).map((u) => ({
+        type: 'image_url',
+        image_url: { url: u },
+      })),
+    ];
 
-  try {
-    const aiRes = await Promise.race([
-      callXkiroChat([{ role: 'user', content: contentParts }], true),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
-    ]);
-    if (aiRes?.content) {
-      const jsonMatch = aiRes.content.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (parsed?.mode === 'filter') {
-          const rot = Number(parsed.rotate);
-          return {
-            mode: 'filter',
-            grayscale: Boolean(parsed.grayscale),
-            sepia: Boolean(parsed.sepia),
-            invert: Boolean(parsed.invert),
-            rotate: rot === 90 || rot === 180 || rot === 270 ? rot : 0,
-            flipH: Boolean(parsed.flipH),
-            flipV: Boolean(parsed.flipV),
-            brightness: Number(parsed.brightness) || 0,
-            contrast: Number(parsed.contrast) || 1,
-            saturation: parsed.saturation !== undefined ? Number(parsed.saturation) : 1,
-            warmth: Number(parsed.warmth) || 0,
-            blur: Number(parsed.blur) || 0,
-            sharpen: parsed.sharpen !== undefined ? Number(parsed.sharpen) : 0.3,
-            vignette: Boolean(parsed.vignette),
-            vintage: Boolean(parsed.vintage),
-            cropAspect:
-              parsed.cropAspect === '1:1' ||
-              parsed.cropAspect === '16:9' ||
-              parsed.cropAspect === '9:16' ||
-              parsed.cropAspect === '4:3' ||
-              parsed.cropAspect === '3:4'
-                ? parsed.cropAspect
-                : null,
-          };
-        }
-        if (parsed?.mode === 'img2img' && typeof parsed.editedPrompt === 'string' && parsed.editedPrompt.trim().length > 10) {
-          const strength = Math.max(0.38, Math.min(0.76, Number(parsed.strength) || 0.58));
-          const targetAspect =
-            parsed.targetAspect === '1:1' ||
-            parsed.targetAspect === '16:9' ||
-            parsed.targetAspect === '9:16' ||
-            parsed.targetAspect === '4:3' ||
-            parsed.targetAspect === '3:4'
-              ? parsed.targetAspect
-              : null;
-          return {
-            mode: 'img2img',
-            editedPrompt: parsed.editedPrompt.trim().slice(0, 650),
-            strength,
-            targetAspect,
-          };
+    try {
+      const aiRes = await Promise.race([
+        callXkiroChat([{ role: 'user', content: contentParts }], true),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500)),
+      ]);
+      if (aiRes?.content) {
+        const jsonMatch = aiRes.content.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          if (parsed?.mode === 'filter') {
+            const rot = Number(parsed.rotate);
+            return {
+              mode: 'filter',
+              grayscale: Boolean(parsed.grayscale),
+              sepia: Boolean(parsed.sepia),
+              invert: Boolean(parsed.invert),
+              rotate: rot === 90 || rot === 180 || rot === 270 ? rot : 0,
+              flipH: Boolean(parsed.flipH),
+              flipV: Boolean(parsed.flipV),
+              brightness: Number(parsed.brightness) || 0,
+              contrast: Number(parsed.contrast) || 1,
+              saturation: parsed.saturation !== undefined ? Number(parsed.saturation) : 1,
+              warmth: Number(parsed.warmth) || 0,
+              blur: Number(parsed.blur) || 0,
+              sharpen: parsed.sharpen !== undefined ? Number(parsed.sharpen) : 0.3,
+              vignette: Boolean(parsed.vignette),
+              vintage: Boolean(parsed.vintage),
+              cropAspect:
+                parsed.cropAspect === '1:1' ||
+                parsed.cropAspect === '16:9' ||
+                parsed.cropAspect === '9:16' ||
+                parsed.cropAspect === '4:3' ||
+                parsed.cropAspect === '3:4'
+                  ? parsed.cropAspect
+                  : null,
+            };
+          }
+          if (parsed?.mode === 'img2img' && typeof parsed.editedPrompt === 'string' && parsed.editedPrompt.trim().length > 10) {
+            const strength = Math.max(0.38, Math.min(0.76, Number(parsed.strength) || 0.58));
+            const targetAspect =
+              parsed.targetAspect === '1:1' ||
+              parsed.targetAspect === '16:9' ||
+              parsed.targetAspect === '9:16' ||
+              parsed.targetAspect === '4:3' ||
+              parsed.targetAspect === '3:4'
+                ? parsed.targetAspect
+                : null;
+            return {
+              mode: 'img2img',
+              editedPrompt: parsed.editedPrompt.trim().slice(0, 650),
+              strength,
+              targetAspect,
+            };
+          }
         }
       }
+    } catch (err: any) {
+      console.warn('Photo edit planner fallback:', err?.message || err);
     }
-  } catch (err: any) {
-    console.warn('Photo edit planner fallback:', err?.message || err);
+  }
+
+  const geminiPlan = await planPhotoEditWithGeminiVision(sourceDataUrl, editInstruction, plannerPrompt);
+  if (geminiPlan) {
+    return geminiPlan;
   }
 
   return buildFallbackPhotoEditPlan(editInstruction);
@@ -2713,31 +3059,25 @@ async function generateAiPhotoEditViaHuggingFace(
       provider: 'FLUX.2-klein-9B',
     },
     {
-      baseUrl: 'https://sudemai-omnigen.hf.space',
-      endpoint: '/generate_image',
-      timeoutMs: 65000,
+      baseUrl: 'https://manjushri-sdxl-turbo-img2img-cpu.hf.space',
+      endpoint: '/predict',
+      timeoutMs: 12000,
       isCpu: true,
       buildData: (uploadedPath: string) => [
-        `${editInstruction} <img><|image_1|></img>`,
         {
           path: uploadedPath,
-          url: `https://sudemai-omnigen.hf.space/gradio_api/file=${uploadedPath}`,
+          url: `https://manjushri-sdxl-turbo-img2img-cpu.hf.space/gradio_api/file=${uploadedPath}`,
           orig_name: uploadName,
           mime_type: sourceMime,
           is_stream: false,
           meta: { _type: 'gradio.FileData' },
         },
-        null,
-        null,
-        512,
-        512,
-        2.5,
-        1.6,
-        12,
-        Math.floor(Math.random() * 2147483647),
-        true,
+        editInstruction.slice(0, 260),
+        2,
+        Math.floor(Math.random() * 999999999),
+        0.55,
       ],
-      provider: 'OmniGen-CPU',
+      provider: 'SDXL-Turbo-Img2Img-CPU',
     },
   ];
 
@@ -2848,7 +3188,8 @@ async function editPhotoWithSenseNova(
   editInstruction: string,
   requestedAspect: PhotoAspectOption,
   quality: PhotoQualityOption,
-  clientHfToken?: string
+  clientHfToken?: string,
+  colabUrl?: string | null
 ): Promise<{
   buffer: Buffer | null;
   mimeType: string;
@@ -2899,7 +3240,25 @@ async function editPhotoWithSenseNova(
   const effectiveAspect = img2imgPlan.targetAspect || naturalAspect;
   const { width, height, jpegQ } = getPhotoDimensions(effectiveAspect, quality);
 
-  // 1. Hugging Face best instruction-based AI photo editors in parallel (FLUX.2-klein, FLUX.1-Kontext-dev, Qwen-Image-Edit)
+  // 0. Try connected Google Colab GPU worker first if configured
+  if (colabUrl) {
+    const colabEdited = await editPhotoViaColabGpu(
+      colabUrl,
+      sourceBuffer,
+      editInstruction,
+      img2imgPlan.strength
+    );
+    if (colabEdited) {
+      const formatted = await enhanceAndFormatPhoto(colabEdited.buffer, colabEdited.mimeType, width, height, jpegQ);
+      return {
+        ...formatted,
+        aspectRatio: effectiveAspect,
+        provider: colabEdited.provider,
+      };
+    }
+  }
+
+  // 1. Hugging Face instruction-based AI photo editors (ZeroGPU fast-fail + CPU spaces)
   const hfEdited = await generateAiPhotoEditViaHuggingFace(
     sourceBuffer,
     sourceMime,
@@ -2915,6 +3274,24 @@ async function editPhotoWithSenseNova(
     };
   }
 
+  // 2. AI Horde native img2img anchored directly to the user's uploaded photo (bounded fast poll)
+  const hordeEdited = await generateOrSubmitAiHordeImg2Img(
+    sourceBuffer,
+    img2imgPlan.editedPrompt,
+    effectiveAspect,
+    img2imgPlan.strength,
+    10000
+  );
+  if (hordeEdited.buffer) {
+    const formatted = await enhanceAndFormatPhoto(hordeEdited.buffer, 'image/webp', width, height, jpegQ);
+    return {
+      ...formatted,
+      aspectRatio: effectiveAspect,
+      provider: 'AIHorde-Img2Img',
+      hordeJobId: hordeEdited.jobId,
+    };
+  }
+
   return {
     buffer: null,
     mimeType: 'image/jpeg',
@@ -2922,8 +3299,26 @@ async function editPhotoWithSenseNova(
     provider: 'HuggingFace-Edit',
     editedPrompt: img2imgPlan.editedPrompt,
     strength: img2imgPlan.strength,
+    ...(hordeEdited.jobId ? { hordeJobId: hordeEdited.jobId } : {}),
   };
 }
+
+// Test Google Colab GPU Worker Endpoint
+app.post('/api/colab/test', async (req, res) => {
+  const { colabUrl: rawUrl } = req.body || {};
+  const safeUrl = await sanitizeColabGpuUrl(rawUrl);
+  if (!safeUrl) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Enter a valid public HTTPS Colab URL (for example https://xxxx.trycloudflare.com).',
+    });
+  }
+  const health = await probeColabGpuHealth(safeUrl);
+  return res.json({
+    ...health,
+    normalizedUrl: safeUrl,
+  });
+});
 
 // AI Photo Generation & Editing Endpoint honoring user-selected aspectRatio & quality
 app.post('/api/generate-image', async (req, res) => {
@@ -2933,12 +3328,14 @@ app.post('/api/generate-image', async (req, res) => {
     quality: rawQuality,
     sourceImage,
     additionalImages,
+    colabGpuUrl: rawColabUrl,
   } = req.body;
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return res.status(400).json({ error: 'prompt is required' });
   }
 
   const clientHfToken = ((req.headers['x-hf-token'] as string) || '').trim();
+  const colabUrl = await resolveColabGpuUrl(rawColabUrl);
   const cleanPrompt = prompt.trim().slice(0, 1200);
   const aspectRatio = normalizePhotoAspect(rawAspect);
   const quality = normalizePhotoQuality(rawQuality);
@@ -2983,7 +3380,8 @@ app.post('/api/generate-image', async (req, res) => {
       cleanPrompt,
       aspectRatio,
       quality,
-      clientHfToken
+      clientHfToken,
+      colabUrl
     );
     if (edited.buffer) {
       const b64 = edited.buffer.toString('base64');
@@ -3010,7 +3408,7 @@ app.post('/api/generate-image', async (req, res) => {
 
   const { compiledPrompt } = await compileStrictRealisticPrompt(cleanPrompt, clientHfToken);
 
-  const rendered = await generateReliablePhoto(compiledPrompt, aspectRatio, quality, clientHfToken);
+  const rendered = await generateReliablePhoto(compiledPrompt, aspectRatio, quality, clientHfToken, colabUrl);
   if (rendered.buffer) {
     const b64 = rendered.buffer.toString('base64');
     return res.json({
@@ -3056,6 +3454,7 @@ interface VideoJobState {
   duration: 3 | 5;
   aspectRatio: VideoAspectOption;
   quality: VideoQualityOption;
+  colabUrl?: string | null;
   videoUrl?: string;
   mastered?: boolean;
   model?: string;
@@ -4031,7 +4430,77 @@ async function generateViaHfInferenceRouterVideo(
   return null;
 }
 
-// Background worker executing real AI Text-to-Video generation (no fake photo-zoom fallback)
+async function generateViaColabGpuVideo(
+  colabUrl: string,
+  wanPrompt: string,
+  targetSeconds: 3 | 5,
+  aspectRatio: VideoAspectOption,
+  quality: VideoQualityOption,
+  onProgress?: (pct: number) => void
+): Promise<{ url: string; model: string; mastered: boolean } | null> {
+  try {
+    onProgress?.(14);
+    const res = await fetch(`${colabUrl}/generate-video`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: wanPrompt,
+        negative_prompt: WAN_NEGATIVE_PROMPT,
+        duration: targetSeconds,
+        aspect_ratio: aspectRatio,
+        quality,
+        steps: 24,
+      }),
+      signal: AbortSignal.timeout(180000),
+    });
+    if (!res.ok) {
+      console.warn(`Colab GPU video HTTP ${res.status}`);
+      return null;
+    }
+
+    const colabModelHeader = res.headers.get('x-colab-model') || 'GoogleColab-Wan2.1-T4';
+    const cType = (res.headers.get('content-type') || '').toLowerCase();
+    let vidBuf: Buffer | null = null;
+
+    if (cType.includes('application/json')) {
+      const json: any = await res.json().catch(() => null);
+      const b64 = json?.video_base64 || json?.videoBase64 || json?.data;
+      if (typeof b64 === 'string' && b64.length > 2000) {
+        vidBuf = Buffer.from(b64.includes(',') ? b64.split(',')[1] : b64, 'base64');
+      } else if (typeof json?.url === 'string' && json.url.startsWith('https://')) {
+        const dl = await fetch(json.url, { signal: AbortSignal.timeout(25000) });
+        if (dl.ok) vidBuf = Buffer.from(await dl.arrayBuffer());
+      }
+    } else {
+      vidBuf = Buffer.from(await res.arrayBuffer());
+    }
+
+    if (!vidBuf || vidBuf.length < 8000) return null;
+
+    onProgress?.(82);
+    const mastered = await masterWanVideoSmooth(
+      vidBuf,
+      targetSeconds,
+      aspectRatio,
+      quality,
+      onProgress
+    );
+    if (mastered) {
+      return { url: mastered, model: colabModelHeader, mastered: true };
+    }
+
+    const rawId = `vid_colab_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const rawOutPath = path.join(GENERATED_VIDEOS_DIR, `${rawId}.mp4`);
+    await fs.promises.writeFile(rawOutPath, vidBuf);
+    onProgress?.(100);
+    return { url: `/api/videos/${rawId}.mp4`, model: colabModelHeader, mastered: false };
+  } catch (err: any) {
+    console.warn('Colab GPU video error:', err?.message || err);
+    return null;
+  }
+}
+
+// Background worker executing real AI Text-to-Video generation (Google Colab GPU -> HF Inference -> Spaces -> Veo)
 async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: string): Promise<void> {
   const updateProgress = (pct: number) => {
     job.progress = Math.max(job.progress, Math.min(99, Math.round(pct)));
@@ -4054,7 +4523,27 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
     const wanPrompt = buildWanTextToVideoPrompt(job.prompt, job.aspectRatio, job.duration, job.quality);
     updateProgress(6);
 
-    // 1. Try Hugging Face Inference Providers with Wan models first when HF_TOKEN supports it
+    // 0. Priority #1: Google Colab GPU worker (T4/L4 GPU via COLAB_GPU_URL or Settings -> Media)
+    if (job.colabUrl) {
+      const colabVideo = await generateViaColabGpuVideo(
+        job.colabUrl,
+        wanPrompt,
+        job.duration,
+        job.aspectRatio,
+        job.quality,
+        updateProgress
+      );
+      if (colabVideo) {
+        job.progress = 100;
+        job.status = 'completed';
+        job.videoUrl = colabVideo.url;
+        job.mastered = colabVideo.mastered;
+        job.model = colabVideo.model;
+        return;
+      }
+    }
+
+    // 1. Try Hugging Face Inference Providers with Wan models when HF_TOKEN supports it
     const infVideo = await generateViaHfInferenceRouterVideo(
       wanPrompt,
       job.duration,
@@ -4209,7 +4698,13 @@ app.post('/api/master-wan-video', async (req, res) => {
 
 // Start async Text-to-Video job immediately (< 5ms response prevents any Cloud Run 60s HTTP timeout)
 app.post('/api/generate-video', async (req, res) => {
-  const { prompt, duration: rawDuration, aspectRatio: rawAspect, quality: rawQuality } = req.body;
+  const {
+    prompt,
+    duration: rawDuration,
+    aspectRatio: rawAspect,
+    quality: rawQuality,
+    colabGpuUrl: rawColabUrl,
+  } = req.body;
   if (!prompt || typeof prompt !== 'string') {
     return res.status(400).json({ error: 'prompt is required' });
   }
@@ -4218,6 +4713,7 @@ app.post('/api/generate-video', async (req, res) => {
   const duration = normalizeVideoDuration(rawDuration);
   const aspectRatio = normalizeVideoAspect(rawAspect);
   const quality = normalizeVideoQuality(rawQuality);
+  const colabUrl = await resolveColabGpuUrl(rawColabUrl);
   const jobId = `vjob_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
   const job: VideoJobState = {
@@ -4228,6 +4724,7 @@ app.post('/api/generate-video', async (req, res) => {
     duration,
     aspectRatio,
     quality,
+    colabUrl,
     createdAt: Date.now(),
   };
   videoJobs.set(jobId, job);
@@ -4243,6 +4740,7 @@ app.post('/api/generate-video', async (req, res) => {
     duration,
     aspectRatio,
     quality,
+    colabActive: Boolean(colabUrl),
   });
 });
 

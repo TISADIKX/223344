@@ -59,6 +59,7 @@ export interface GenerationSettings {
   voiceRate: number;
   voicePitch: number;
   voiceAutoListen: boolean;
+  colabGpuUrl?: string;
 }
 
 export interface GeneratedPhoto {

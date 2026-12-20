@@ -22,6 +22,11 @@ import {
   LogOut,
   CheckCircle2,
   Shield,
+  Cpu,
+  Download,
+  Copy,
+  Check,
+  Loader2,
 } from 'lucide-react';
 import {
   UserAccount,
@@ -319,6 +324,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [reportCategory, setReportCategory] = useState('Bug');
   const [reportText, setReportText] = useState('');
   const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [colabTestState, setColabTestState] = useState<{
+    testing: boolean;
+    ok?: boolean;
+    message?: string;
+  }>({ testing: false });
+  const [copiedColabCode, setCopiedColabCode] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -679,6 +690,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                             <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
                               <SettingsMenuRow
+                                icon="music_note"
+                                label="Media & Google Colab GPU"
+                                onClick={() => navigateTo('media')}
+                              />
+                              <SettingsMenuRow
                                 icon="help"
                                 label="Help"
                                 onClick={() => navigateTo('help')}
@@ -737,6 +753,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                             </div>
 
                             <div className="bg-[#171719] rounded-[24px] overflow-hidden divide-y divide-white/[0.07]">
+                              <SettingsMenuRow
+                                icon="music_note"
+                                label="Media & Google Colab GPU"
+                                onClick={() => navigateTo('media')}
+                              />
                               <SettingsMenuRow
                                 icon="help"
                                 label="Help"
@@ -1131,6 +1152,151 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                 <option value="1080p">1080p</option>
                               </select>
                             </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <h3 className="px-4 text-[13.5px] font-medium text-[#9e9ea6]">
+                            Google Colab GPU
+                          </h3>
+                          <div className="bg-[#171719] rounded-[24px] p-4 space-y-3.5">
+                            <div className="flex items-start gap-3">
+                              <div className="w-9 h-9 rounded-xl bg-[#242428] flex items-center justify-center shrink-0">
+                                <Cpu className="w-4 h-4 text-sky-400" strokeWidth={1.75} />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[14.5px] font-medium text-[#f2f2f4]">
+                                  Remote T4 GPU Video & Photo Worker
+                                </p>
+                                <p className="text-[12.5px] text-[#8e8e93] leading-relaxed mt-0.5">
+                                  Run the notebook in Google Colab with T4 GPU enabled, then paste the generated HTTPS URL below.
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label
+                                htmlFor="colab-gpu-url-input"
+                                className="text-[12.5px] text-[#9e9ea6] block"
+                              >
+                                Colab Worker URL
+                              </label>
+                              <input
+                                id="colab-gpu-url-input"
+                                type="url"
+                                value={genSettings.colabGpuUrl || ''}
+                                onChange={(e) => {
+                                  onUpdateGenSettings('colabGpuUrl', e.target.value);
+                                  setColabTestState({ testing: false });
+                                }}
+                                placeholder="https://xxxx.trycloudflare.com"
+                                className="w-full h-11 rounded-xl bg-[#242428] px-3.5 text-[13.5px] text-white placeholder-[#71717a] outline-none focus:ring-1 focus:ring-sky-500/60"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={colabTestState.testing || !(genSettings.colabGpuUrl || '').trim()}
+                                onClick={async () => {
+                                  const raw = (genSettings.colabGpuUrl || '').trim();
+                                  if (!raw) return;
+                                  setColabTestState({ testing: true });
+                                  try {
+                                    const res = await fetch('/api/colab/test', {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ colabUrl: raw }),
+                                    });
+                                    const data = await res.json().catch(() => ({}));
+                                    if (data?.ok) {
+                                      if (typeof data.normalizedUrl === 'string') {
+                                        onUpdateGenSettings('colabGpuUrl', data.normalizedUrl);
+                                      }
+                                      setColabTestState({
+                                        testing: false,
+                                        ok: true,
+                                        message: `Connected: ${data.gpu || 'Google Colab GPU'}${
+                                          data.videoModel ? ` (${data.videoModel.split('/').pop()})` : ''
+                                        }`,
+                                      });
+                                    } else {
+                                      setColabTestState({
+                                        testing: false,
+                                        ok: false,
+                                        message: data?.error || 'Unable to reach Colab GPU URL.',
+                                      });
+                                    }
+                                  } catch {
+                                    setColabTestState({
+                                      testing: false,
+                                      ok: false,
+                                      message: 'Connection test failed.',
+                                    });
+                                  }
+                                }}
+                                className="h-9 px-3.5 rounded-xl bg-white text-black hover:bg-gray-200 disabled:opacity-40 text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                {colabTestState.testing ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : null}
+                                Test connection
+                              </button>
+
+                              <a
+                                href="/colab/bloopx_colab_gpu.ipynb"
+                                download="bloopx_colab_gpu.ipynb"
+                                className="h-9 px-3.5 rounded-xl bg-[#242428] hover:bg-[#2e2e34] text-[13px] font-medium text-white inline-flex items-center gap-1.5 transition-colors"
+                              >
+                                <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                Notebook (.ipynb)
+                              </a>
+
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const nbRes = await fetch('/colab/bloopx_colab_gpu.ipynb');
+                                    const nbJson = await nbRes.json();
+                                    const src = Array.isArray(nbJson?.cells?.[1]?.source)
+                                      ? nbJson.cells[1].source.join('')
+                                      : '';
+                                    if (src && navigator.clipboard?.writeText) {
+                                      await navigator.clipboard.writeText(src);
+                                      setCopiedColabCode(true);
+                                      setTimeout(() => setCopiedColabCode(false), 2000);
+                                    }
+                                  } catch {}
+                                }}
+                                className="h-9 px-3.5 rounded-xl bg-[#242428] hover:bg-[#2e2e34] text-[13px] font-medium text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                {copiedColabCode ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2} />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                )}
+                                {copiedColabCode ? 'Copied code' : 'Copy Colab cell'}
+                              </button>
+
+                              <a
+                                href="https://colab.research.google.com/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="h-9 px-3.5 rounded-xl bg-[#242428] hover:bg-[#2e2e34] text-[13px] font-medium text-sky-400 inline-flex items-center gap-1.5 transition-colors"
+                              >
+                                Open Colab
+                              </a>
+                            </div>
+
+                            {colabTestState.message && (
+                              <p
+                                className={`text-[12.5px] leading-snug ${
+                                  colabTestState.ok ? 'text-emerald-400' : 'text-amber-400'
+                                }`}
+                              >
+                                {colabTestState.message}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </motion.div>
