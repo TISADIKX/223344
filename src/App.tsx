@@ -80,7 +80,6 @@ const DEFAULT_GENERATION_SETTINGS: GenerationSettings = {
   voiceRate: 1.0,
   voicePitch: 1.0,
   voiceAutoListen: true,
-  colabGpuUrl: '',
 };
 
 const VALID_VOICE_ACTOR_IDS = new Set<string>(VOICE_ACTORS.map((v) => v.id));
@@ -151,10 +150,6 @@ const loadSavedGenerationSettings = (): GenerationSettings => {
           typeof parsed?.voiceAutoListen === 'boolean'
             ? parsed.voiceAutoListen
             : DEFAULT_GENERATION_SETTINGS.voiceAutoListen,
-        colabGpuUrl:
-          typeof parsed?.colabGpuUrl === 'string'
-            ? parsed.colabGpuUrl.trim()
-            : DEFAULT_GENERATION_SETTINGS.colabGpuUrl,
       };
     }
   } catch (_e) {}
@@ -2021,7 +2016,6 @@ export default function App() {
               prompt: cleanPrompt,
               aspectRatio: selectedPhotoAspect,
               quality: selectedPhotoQuality,
-              ...(genSettings.colabGpuUrl?.trim() ? { colabGpuUrl: genSettings.colabGpuUrl.trim() } : {}),
               ...(sourceImagePayload ? { sourceImage: sourceImagePayload } : {}),
               ...(additionalImagesPayload ? { additionalImages: additionalImagesPayload } : {}),
             }),
@@ -2441,7 +2435,6 @@ export default function App() {
               duration: selectedDuration,
               aspectRatio: selectedAspect,
               quality: selectedQuality,
-              ...(genSettings.colabGpuUrl?.trim() ? { colabGpuUrl: genSettings.colabGpuUrl.trim() } : {}),
             }),
             signal: makeRequestSignal(reqController, 30000),
           });
@@ -2456,7 +2449,7 @@ export default function App() {
             } else {
               let activeJobId = startData?.jobId;
               let consecutiveServerErrors = 0;
-              const maxPolls = startData?.colabActive ? 185 : 55;
+              const maxPolls = 55;
               for (let pollIdx = 0; activeJobId && !finalVideoUrl && pollIdx < maxPolls; pollIdx++) {
                 if (isCancelled()) return;
                 await new Promise((r) => setTimeout(r, 900));

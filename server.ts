@@ -4,8 +4,6 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
-import dns from 'dns';
-import net from 'net';
 import { exec, spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -97,140 +95,6 @@ function markXkiroModelCooldown(model: string, status: number): void {
     xkiroUnavailableCache.set(model, now + 35 * 1000);
   } else if (status === 504) {
     xkiroUnavailableCache.set(model, now + 10 * 1000);
-  }
-}
-
-const COLAB_GPU_URL_ENV = (process.env.COLAB_GPU_URL || '').trim();
-
-function isPrivateOrBlockedIp(ip: string): boolean {
-  const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!clean) return true;
-  if (clean.startsWith('::ffff:')) {
-    return isPrivateOrBlockedIp(clean.slice(7));
-  }
-  const version = net.isIP(clean);
-  if (version === 4) {
-    const parts = clean.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true;
-    return false;
-  }
-  if (version === 6) {
-    if (clean === '::' || clean === '::1') return true;
-    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80') || clean.startsWith('ff')) {
-      return true;
-    }
-    return false;
-  }
-  return true;
-}
-
-async function sanitizeColabGpuUrl(rawUrl: unknown): Promise<string | null> {
-  if (typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 320) return null;
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-
-  if (parsed.protocol !== 'https:') return null;
-  if (parsed.username || parsed.password) return null;
-  if (parsed.port && parsed.port !== '443') return null;
-
-  const host = parsed.hostname.toLowerCase();
-  if (!host || host.length > 200) return null;
-  if (
-    host === 'localhost' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localhost') ||
-    host === 'metadata.google.internal' ||
-    net.isIP(host) !== 0
-  ) {
-    return null;
-  }
-
-  try {
-    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
-    if (!Array.isArray(records) || records.length === 0) return null;
-    for (const rec of records) {
-      if (isPrivateOrBlockedIp(rec.address)) return null;
-    }
-  } catch {
-    return null;
-  }
-
-  return parsed.origin;
-}
-
-async function resolveColabGpuUrl(clientUrl?: unknown): Promise<string | null> {
-  const fromClient = await sanitizeColabGpuUrl(clientUrl);
-  if (fromClient) return fromClient;
-  if (COLAB_GPU_URL_ENV) {
-    return await sanitizeColabGpuUrl(COLAB_GPU_URL_ENV);
-  }
-  return null;
-}
-
-async function probeColabGpuHealth(colabUrl: string): Promise<{
-  ok: boolean;
-  gpu?: string;
-  videoModel?: string;
-  imageModel?: string;
-  mode?: 'fastapi' | 'gradio';
-  latencyMs: number;
-  error?: string;
-}> {
-  const start = Date.now();
-  try {
-    const res = await fetch(`${colabUrl}/health`, {
-      signal: AbortSignal.timeout(7000),
-    });
-    if (res.ok) {
-      const data: any = await res.json().catch(() => ({}));
-      if (data?.ok) {
-        return {
-          ok: true,
-          gpu: typeof data.gpu === 'string' ? data.gpu : 'Google Colab GPU',
-          videoModel: typeof data.video_model === 'string' ? data.video_model : undefined,
-          imageModel: typeof data.image_model === 'string' ? data.image_model : undefined,
-          mode: 'fastapi',
-          latencyMs: Date.now() - start,
-        };
-      }
-    }
-    const gradioRes = await fetch(`${colabUrl}/gradio_api/info`, {
-      signal: AbortSignal.timeout(6000),
-    });
-    if (gradioRes.ok) {
-      return {
-        ok: true,
-        gpu: 'Google Colab Gradio GPU',
-        mode: 'gradio',
-        latencyMs: Date.now() - start,
-      };
-    }
-    return {
-      ok: false,
-      latencyMs: Date.now() - start,
-      error: `Colab endpoint returned HTTP ${res.status}`,
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - start,
-      error: err?.message || 'Unable to reach Colab GPU URL',
-    };
   }
 }
 
@@ -1981,79 +1845,12 @@ async function generatePollinationsPhotoBuffer(
   return null;
 }
 
-async function generatePhotoViaColabGpu(
-  colabUrl: string,
-  fullPrompt: string,
-  width: number,
-  height: number
-): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
-  try {
-    const res = await fetch(`${colabUrl}/generate-image`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: fullPrompt.slice(0, 600),
-        width: Math.max(512, Math.min(1024, width)),
-        height: Math.max(512, Math.min(1024, height)),
-        steps: 4,
-      }),
-      signal: AbortSignal.timeout(28000),
-    });
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 4000) {
-      return {
-        buffer: buf,
-        mimeType: detectServerImageMime(buf, 'image/jpeg'),
-        provider: 'GoogleColab-SDXL-Turbo',
-      };
-    }
-  } catch (err: any) {
-    console.warn('Colab GPU image error:', err?.message || err);
-  }
-  return null;
-}
-
-async function editPhotoViaColabGpu(
-  colabUrl: string,
-  sourceBuffer: Buffer,
-  editInstruction: string,
-  strength: number
-): Promise<{ buffer: Buffer; mimeType: string; provider: string } | null> {
-  try {
-    const res = await fetch(`${colabUrl}/edit-image`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: editInstruction.slice(0, 600),
-        image_base64: sourceBuffer.toString('base64'),
-        strength: Math.max(0.35, Math.min(0.85, strength)),
-        steps: 5,
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 4000) {
-      return {
-        buffer: buf,
-        mimeType: detectServerImageMime(buf, 'image/jpeg'),
-        provider: 'GoogleColab-SDXL-Edit',
-      };
-    }
-  } catch (err: any) {
-    console.warn('Colab GPU edit error:', err?.message || err);
-  }
-  return null;
-}
-
-// Unified reliable photo generator: Colab GPU (if configured) -> HF Inference -> HF ZeroGPU Spaces -> Pollinations FLUX -> AI Horde
+// Unified reliable photo generator: HF Inference -> HF ZeroGPU Spaces -> Pollinations FLUX -> AI Horde
 async function generateReliablePhoto(
   compiledScenePrompt: string,
   aspectRatio: PhotoAspectOption,
   quality: PhotoQualityOption,
-  clientToken?: string,
-  colabUrl?: string | null
+  clientToken?: string
 ): Promise<{ buffer: Buffer | null; mimeType: string; provider: string; hordeJobId?: string }> {
   const { width, height, fluxWidth, fluxHeight, jpegQ } = getPhotoDimensions(aspectRatio, quality);
   const framingHint =
@@ -2067,15 +1864,6 @@ async function generateReliablePhoto(
   const fluxSteps = quality === 'ultra' ? 6 : 4;
   const zImageRes = getZImageResolutionLabel(aspectRatio);
   const negPrompt = 'cartoon, anime, illustration, cgi, 3d render, watermark, text, blurry';
-
-  // 0. Try connected Google Colab GPU worker first if configured
-  if (colabUrl) {
-    const colabRes = await generatePhotoViaColabGpu(colabUrl, fullPrompt, fluxWidth, fluxHeight);
-    if (colabRes) {
-      const out = await enhanceAndFormatPhoto(colabRes.buffer, colabRes.mimeType, width, height, jpegQ);
-      return { ...out, provider: colabRes.provider };
-    }
-  }
 
   // 1. Try Hugging Face Inference Router first if configured
   const infRes = await generateHuggingFaceInferencePhoto(fullPrompt, fluxWidth, fluxHeight, clientToken);
@@ -3188,8 +2976,7 @@ async function editPhotoWithSenseNova(
   editInstruction: string,
   requestedAspect: PhotoAspectOption,
   quality: PhotoQualityOption,
-  clientHfToken?: string,
-  colabUrl?: string | null
+  clientHfToken?: string
 ): Promise<{
   buffer: Buffer | null;
   mimeType: string;
@@ -3240,24 +3027,6 @@ async function editPhotoWithSenseNova(
   const effectiveAspect = img2imgPlan.targetAspect || naturalAspect;
   const { width, height, jpegQ } = getPhotoDimensions(effectiveAspect, quality);
 
-  // 0. Try connected Google Colab GPU worker first if configured
-  if (colabUrl) {
-    const colabEdited = await editPhotoViaColabGpu(
-      colabUrl,
-      sourceBuffer,
-      editInstruction,
-      img2imgPlan.strength
-    );
-    if (colabEdited) {
-      const formatted = await enhanceAndFormatPhoto(colabEdited.buffer, colabEdited.mimeType, width, height, jpegQ);
-      return {
-        ...formatted,
-        aspectRatio: effectiveAspect,
-        provider: colabEdited.provider,
-      };
-    }
-  }
-
   // 1. Hugging Face instruction-based AI photo editors (ZeroGPU fast-fail + CPU spaces)
   const hfEdited = await generateAiPhotoEditViaHuggingFace(
     sourceBuffer,
@@ -3303,23 +3072,6 @@ async function editPhotoWithSenseNova(
   };
 }
 
-// Test Google Colab GPU Worker Endpoint
-app.post('/api/colab/test', async (req, res) => {
-  const { colabUrl: rawUrl } = req.body || {};
-  const safeUrl = await sanitizeColabGpuUrl(rawUrl);
-  if (!safeUrl) {
-    return res.status(400).json({
-      ok: false,
-      error: 'Enter a valid public HTTPS Colab URL (for example https://xxxx.trycloudflare.com).',
-    });
-  }
-  const health = await probeColabGpuHealth(safeUrl);
-  return res.json({
-    ...health,
-    normalizedUrl: safeUrl,
-  });
-});
-
 // AI Photo Generation & Editing Endpoint honoring user-selected aspectRatio & quality
 app.post('/api/generate-image', async (req, res) => {
   const {
@@ -3328,14 +3080,12 @@ app.post('/api/generate-image', async (req, res) => {
     quality: rawQuality,
     sourceImage,
     additionalImages,
-    colabGpuUrl: rawColabUrl,
   } = req.body;
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return res.status(400).json({ error: 'prompt is required' });
   }
 
   const clientHfToken = ((req.headers['x-hf-token'] as string) || '').trim();
-  const colabUrl = await resolveColabGpuUrl(rawColabUrl);
   const cleanPrompt = prompt.trim().slice(0, 1200);
   const aspectRatio = normalizePhotoAspect(rawAspect);
   const quality = normalizePhotoQuality(rawQuality);
@@ -3380,8 +3130,7 @@ app.post('/api/generate-image', async (req, res) => {
       cleanPrompt,
       aspectRatio,
       quality,
-      clientHfToken,
-      colabUrl
+      clientHfToken
     );
     if (edited.buffer) {
       const b64 = edited.buffer.toString('base64');
@@ -3408,7 +3157,7 @@ app.post('/api/generate-image', async (req, res) => {
 
   const { compiledPrompt } = await compileStrictRealisticPrompt(cleanPrompt, clientHfToken);
 
-  const rendered = await generateReliablePhoto(compiledPrompt, aspectRatio, quality, clientHfToken, colabUrl);
+  const rendered = await generateReliablePhoto(compiledPrompt, aspectRatio, quality, clientHfToken);
   if (rendered.buffer) {
     const b64 = rendered.buffer.toString('base64');
     return res.json({
@@ -3454,7 +3203,6 @@ interface VideoJobState {
   duration: 3 | 5;
   aspectRatio: VideoAspectOption;
   quality: VideoQualityOption;
-  colabUrl?: string | null;
   videoUrl?: string;
   mastered?: boolean;
   model?: string;
@@ -4430,77 +4178,7 @@ async function generateViaHfInferenceRouterVideo(
   return null;
 }
 
-async function generateViaColabGpuVideo(
-  colabUrl: string,
-  wanPrompt: string,
-  targetSeconds: 3 | 5,
-  aspectRatio: VideoAspectOption,
-  quality: VideoQualityOption,
-  onProgress?: (pct: number) => void
-): Promise<{ url: string; model: string; mastered: boolean } | null> {
-  try {
-    onProgress?.(14);
-    const res = await fetch(`${colabUrl}/generate-video`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: wanPrompt,
-        negative_prompt: WAN_NEGATIVE_PROMPT,
-        duration: targetSeconds,
-        aspect_ratio: aspectRatio,
-        quality,
-        steps: 12,
-      }),
-      signal: AbortSignal.timeout(180000),
-    });
-    if (!res.ok) {
-      console.warn(`Colab GPU video HTTP ${res.status}`);
-      return null;
-    }
-
-    const colabModelHeader = res.headers.get('x-colab-model') || 'GoogleColab-LTX-Video-T4';
-    const cType = (res.headers.get('content-type') || '').toLowerCase();
-    let vidBuf: Buffer | null = null;
-
-    if (cType.includes('application/json')) {
-      const json: any = await res.json().catch(() => null);
-      const b64 = json?.video_base64 || json?.videoBase64 || json?.data;
-      if (typeof b64 === 'string' && b64.length > 2000) {
-        vidBuf = Buffer.from(b64.includes(',') ? b64.split(',')[1] : b64, 'base64');
-      } else if (typeof json?.url === 'string' && json.url.startsWith('https://')) {
-        const dl = await fetch(json.url, { signal: AbortSignal.timeout(25000) });
-        if (dl.ok) vidBuf = Buffer.from(await dl.arrayBuffer());
-      }
-    } else {
-      vidBuf = Buffer.from(await res.arrayBuffer());
-    }
-
-    if (!vidBuf || vidBuf.length < 8000) return null;
-
-    onProgress?.(82);
-    const mastered = await masterWanVideoSmooth(
-      vidBuf,
-      targetSeconds,
-      aspectRatio,
-      quality,
-      onProgress
-    );
-    if (mastered) {
-      return { url: mastered, model: colabModelHeader, mastered: true };
-    }
-
-    const rawId = `vid_colab_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const rawOutPath = path.join(GENERATED_VIDEOS_DIR, `${rawId}.mp4`);
-    await fs.promises.writeFile(rawOutPath, vidBuf);
-    onProgress?.(100);
-    return { url: `/api/videos/${rawId}.mp4`, model: colabModelHeader, mastered: false };
-  } catch (err: any) {
-    console.warn('Colab GPU video error:', err?.message || err);
-    return null;
-  }
-}
-
-// Background worker executing real AI Text-to-Video generation (Google Colab GPU -> HF Inference -> Spaces -> Veo)
+// Background worker executing real AI Text-to-Video generation (HF Inference -> Spaces -> Veo)
 async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: string): Promise<void> {
   const updateProgress = (pct: number) => {
     job.progress = Math.max(job.progress, Math.min(99, Math.round(pct)));
@@ -4522,26 +4200,6 @@ async function executeVideoJobInBackground(job: VideoJobState, clientHfToken?: s
   try {
     const wanPrompt = buildWanTextToVideoPrompt(job.prompt, job.aspectRatio, job.duration, job.quality);
     updateProgress(6);
-
-    // 0. Priority #1: Google Colab GPU worker (T4/L4 GPU via COLAB_GPU_URL or Settings -> Media)
-    if (job.colabUrl) {
-      const colabVideo = await generateViaColabGpuVideo(
-        job.colabUrl,
-        wanPrompt,
-        job.duration,
-        job.aspectRatio,
-        job.quality,
-        updateProgress
-      );
-      if (colabVideo) {
-        job.progress = 100;
-        job.status = 'completed';
-        job.videoUrl = colabVideo.url;
-        job.mastered = colabVideo.mastered;
-        job.model = colabVideo.model;
-        return;
-      }
-    }
 
     // 1. Try Hugging Face Inference Providers with Wan models when HF_TOKEN supports it
     const infVideo = await generateViaHfInferenceRouterVideo(
@@ -4703,7 +4361,6 @@ app.post('/api/generate-video', async (req, res) => {
     duration: rawDuration,
     aspectRatio: rawAspect,
     quality: rawQuality,
-    colabGpuUrl: rawColabUrl,
   } = req.body;
   if (!prompt || typeof prompt !== 'string') {
     return res.status(400).json({ error: 'prompt is required' });
@@ -4713,7 +4370,6 @@ app.post('/api/generate-video', async (req, res) => {
   const duration = normalizeVideoDuration(rawDuration);
   const aspectRatio = normalizeVideoAspect(rawAspect);
   const quality = normalizeVideoQuality(rawQuality);
-  const colabUrl = await resolveColabGpuUrl(rawColabUrl);
   const jobId = `vjob_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
   const job: VideoJobState = {
@@ -4724,7 +4380,6 @@ app.post('/api/generate-video', async (req, res) => {
     duration,
     aspectRatio,
     quality,
-    colabUrl,
     createdAt: Date.now(),
   };
   videoJobs.set(jobId, job);
@@ -4740,7 +4395,6 @@ app.post('/api/generate-video', async (req, res) => {
     duration,
     aspectRatio,
     quality,
-    colabActive: Boolean(colabUrl),
   });
 });
 
